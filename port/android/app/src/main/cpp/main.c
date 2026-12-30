@@ -85,42 +85,42 @@ extern unsigned long long PortRecorderAudioFormat(void);
 extern unsigned long long PortRecorderAudioStartOffsetUs(void);
 extern int PortRecorderAudioRead(unsigned char *buffer, int size);
 
-JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeSetPaused(JNIEnv *env, jclass clazz, jboolean paused)
+JNIEXPORT void JNICALL Java_com_alyn_sampport_GameActivity_nativeSetPaused(JNIEnv *env, jclass clazz, jboolean paused)
 {
     (void)env;
     (void)clazz;
     PortAndroidActivityPaused(paused ? 1 : 0);
 }
 
-JNIEXPORT jint JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeFrameRate(JNIEnv *env, jclass clazz)
+JNIEXPORT jint JNICALL Java_com_alyn_sampport_GameActivity_nativeFrameRate(JNIEnv *env, jclass clazz)
 {
     (void)env;
     (void)clazz;
     return PortFrameRate();
 }
 
-JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeMissionRetry(JNIEnv *env, jclass clazz)
+JNIEXPORT void JNICALL Java_com_alyn_sampport_GameActivity_nativeMissionRetry(JNIEnv *env, jclass clazz)
 {
     (void)env;
     (void)clazz;
     PortMissionRetry();
 }
 
-JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeMissionSkip(JNIEnv *env, jclass clazz)
+JNIEXPORT void JNICALL Java_com_alyn_sampport_GameActivity_nativeMissionSkip(JNIEnv *env, jclass clazz)
 {
     (void)env;
     (void)clazz;
     PortMissionSkip();
 }
 
-JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeMissionDismiss(JNIEnv *env, jclass clazz)
+JNIEXPORT void JNICALL Java_com_alyn_sampport_GameActivity_nativeMissionDismiss(JNIEnv *env, jclass clazz)
 {
     (void)env;
     (void)clazz;
     PortMissionDismissPrompt();
 }
 
-JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeSetCheatsEnabled(JNIEnv *env, jclass clazz,
+JNIEXPORT void JNICALL Java_com_alyn_sampport_GameActivity_nativeSetCheatsEnabled(JNIEnv *env, jclass clazz,
                                                                                   jboolean enabled)
 {
     (void)env;
@@ -128,7 +128,7 @@ JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeSetCheatsEnabl
     PortCheatSetEnabled(enabled ? 1 : 0);
 }
 
-JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeCheatCommand(JNIEnv *env, jclass clazz, jint command,
+JNIEXPORT void JNICALL Java_com_alyn_sampport_GameActivity_nativeCheatCommand(JNIEnv *env, jclass clazz, jint command,
                                                                                jint arg)
 {
     (void)env;
@@ -136,14 +136,14 @@ JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_GameActivity_nativeCheatCommand(J
     PortCheatCommand((int)command, (int)arg);
 }
 
-JNIEXPORT jlong JNICALL Java_mu_alma_gtasa_port_ScreenRecorder_nativeSourceSize(JNIEnv *env, jclass clazz)
+JNIEXPORT jlong JNICALL Java_com_alyn_sampport_ScreenRecorder_nativeSourceSize(JNIEnv *env, jclass clazz)
 {
     (void)env;
     (void)clazz;
     return (jlong)PortRecorderSourceSize();
 }
 
-JNIEXPORT jstring JNICALL Java_mu_alma_gtasa_port_ScreenRecorder_nativeStart(JNIEnv *env, jclass clazz,
+JNIEXPORT jstring JNICALL Java_com_alyn_sampport_ScreenRecorder_nativeStart(JNIEnv *env, jclass clazz,
                                                                              jobject surface, jint width, jint height, jint fps)
 {
     (void)clazz;
@@ -160,21 +160,21 @@ JNIEXPORT jstring JNICALL Java_mu_alma_gtasa_port_ScreenRecorder_nativeStart(JNI
     return (*env)->NewStringUTF(env, error);
 }
 
-JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_ScreenRecorder_nativeRequestStop(JNIEnv *env, jclass clazz)
+JNIEXPORT void JNICALL Java_com_alyn_sampport_ScreenRecorder_nativeRequestStop(JNIEnv *env, jclass clazz)
 {
     (void)env;
     (void)clazz;
     PortRecorderRequestStop();
 }
 
-JNIEXPORT jboolean JNICALL Java_mu_alma_gtasa_port_ScreenRecorder_nativeIsActive(JNIEnv *env, jclass clazz)
+JNIEXPORT jboolean JNICALL Java_com_alyn_sampport_ScreenRecorder_nativeIsActive(JNIEnv *env, jclass clazz)
 {
     (void)env;
     (void)clazz;
     return PortRecorderIsActive() ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT jstring JNICALL Java_mu_alma_gtasa_port_ScreenRecorder_nativeTakeError(JNIEnv *env, jclass clazz)
+JNIEXPORT jstring JNICALL Java_com_alyn_sampport_ScreenRecorder_nativeTakeError(JNIEnv *env, jclass clazz)
 {
     (void)clazz;
     char error[256];
@@ -183,28 +183,28 @@ JNIEXPORT jstring JNICALL Java_mu_alma_gtasa_port_ScreenRecorder_nativeTakeError
     return (*env)->NewStringUTF(env, error);
 }
 
-JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_ScreenRecorder_nativeAbandon(JNIEnv *env, jclass clazz)
+JNIEXPORT void JNICALL Java_com_alyn_sampport_ScreenRecorder_nativeAbandon(JNIEnv *env, jclass clazz)
 {
     (void)env;
     (void)clazz;
     PortRecorderAbandon();
 }
 
-JNIEXPORT jlong JNICALL Java_mu_alma_gtasa_port_ScreenRecorder_nativeAudioFormat(JNIEnv *env, jclass clazz)
+JNIEXPORT jlong JNICALL Java_com_alyn_sampport_ScreenRecorder_nativeAudioFormat(JNIEnv *env, jclass clazz)
 {
     (void)env;
     (void)clazz;
     return (jlong)PortRecorderAudioFormat();
 }
 
-JNIEXPORT jlong JNICALL Java_mu_alma_gtasa_port_ScreenRecorder_nativeAudioStartOffsetUs(JNIEnv *env, jclass clazz)
+JNIEXPORT jlong JNICALL Java_com_alyn_sampport_ScreenRecorder_nativeAudioStartOffsetUs(JNIEnv *env, jclass clazz)
 {
     (void)env;
     (void)clazz;
     return (jlong)PortRecorderAudioStartOffsetUs();
 }
 
-JNIEXPORT jint JNICALL Java_mu_alma_gtasa_port_ScreenRecorder_nativeAudioRead(JNIEnv *env, jclass clazz,
+JNIEXPORT jint JNICALL Java_com_alyn_sampport_ScreenRecorder_nativeAudioRead(JNIEnv *env, jclass clazz,
                                                                               jbyteArray buffer, jint size)
 {
     (void)clazz;
@@ -222,7 +222,7 @@ JNIEXPORT jint JNICALL Java_mu_alma_gtasa_port_ScreenRecorder_nativeAudioRead(JN
     return (jint)got;
 }
 
-JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_TouchControlsView_nativePadAxis(JNIEnv *env, jclass clazz, jint axis,
+JNIEXPORT void JNICALL Java_com_alyn_sampport_TouchControlsView_nativePadAxis(JNIEnv *env, jclass clazz, jint axis,
                                                                                jint value)
 {
     (void)env;
@@ -230,7 +230,7 @@ JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_TouchControlsView_nativePadAxis(J
     PortVirtualPadAxis((int)axis, (int)value);
 }
 
-JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_TouchControlsView_nativeMouseButton(JNIEnv *env, jclass clazz, jint button,
+JNIEXPORT void JNICALL Java_com_alyn_sampport_TouchControlsView_nativeMouseButton(JNIEnv *env, jclass clazz, jint button,
                                                                                    jboolean down)
 {
     (void)env;
@@ -238,14 +238,14 @@ JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_TouchControlsView_nativeMouseButt
     PortMouseButton((int)button, down ? 1 : 0);
 }
 
-JNIEXPORT void JNICALL Java_mu_alma_gtasa_port_TouchControlsView_nativeMouseWheel(JNIEnv *env, jclass clazz, jint delta)
+JNIEXPORT void JNICALL Java_com_alyn_sampport_TouchControlsView_nativeMouseWheel(JNIEnv *env, jclass clazz, jint delta)
 {
     (void)env;
     (void)clazz;
     PortMouseWheel((int)delta);
 }
 
-JNIEXPORT jlong JNICALL Java_mu_alma_gtasa_port_TouchControlsView_nativeFrameCount(JNIEnv *env, jclass clazz)
+JNIEXPORT jlong JNICALL Java_com_alyn_sampport_TouchControlsView_nativeFrameCount(JNIEnv *env, jclass clazz)
 {
     (void)env;
     (void)clazz;
@@ -426,7 +426,7 @@ static void choose_user_folder(const char *game_dir, const char *internal, char 
     if (internal && *internal)
         snprintf(user, size, "%s/user", internal);
     else
-        snprintf(user, size, "/data/data/mu.alma.gtasa.port/files/user");
+        snprintf(user, size, "/data/data/com.alyn.sampport/files/user");
 }
 
 /* The launcher's settings (GateActivity writes launcher.conf into the app's files
@@ -510,7 +510,7 @@ int main(int argc, char **argv)
         read_launcher_conf(internal, game, sizeof(game));
         snprintf(user, sizeof(user), "%s/user", internal);
     } else {
-        snprintf(user, sizeof(user), "/data/data/mu.alma.gtasa.port/files/user");
+        snprintf(user, sizeof(user), "/data/data/com.alyn.sampport/files/user");
     }
     mkdir(user, 0770);
 

@@ -1,0 +1,153 @@
+name: Android Release Build
+
+on:
+  workflow_dispatch:
+  push:
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_HOME: /usr/local/lib/android/sdk
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+  CCACHE_COMPRESS: 'true'
+  CCACHE_COMPRESSLEVEL: '6'
+
+jobs:
+  apk:
+    name: Signed arm64 release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Android SDK components
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/platforms/android-34
+            /usr/local/lib/android/sdk/build-tools/34.0.0
+            /usr/local/lib/android/sdk/ndk/26.1.10909125
+            /usr/local/lib/android/sdk/cmake/3.22.1
+          key: android-sdk-34-ndk-26.1.10909125-cmake-3.22.1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install SDK packages
+        run: |
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;26.1.10909125" \
+            "cmake;3.22.1"
+
+      - name: Cache SDL2
+        uses: actions/cache@v4
+        with:
+          path: port/android/third_party/SDL2
+          key: sdl2-2.30.9
+
+      - name: Cache OpenAL Soft
+        uses: actions/cache@v4
+        with:
+          path: port/android/third_party/openal
+          key: openal-1.23.1-ndk26-arm64-v3
+
+      - name: Cache RenderWare headers
+        uses: actions/cache@v4
+        with:
+          path: port/android/third_party/rw36
+          key: rw36-${{ hashFiles('tools/deps-zip.sha256') }}
+
+      - name: Cache EAX header
+        uses: actions/cache@v4
+        with:
+          path: deps/eax40
+          key: eax40-1.6.3
+
+      - name: Fetch SDL2
+        run: sh port/android/tools/fetch-sdl2.sh
+
+      - name: Fetch OpenAL Soft
+        run: sh port/android/tools/fetch-openal.sh
+
+      - name: Fetch RenderWare headers
+        run: sh port/android/tools/fetch-rw36.sh
+
+      - name: Fetch EAX header
+        run: sh port/android/tools/fetch-eax.sh
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: android-arm64-${{ github.ref_name }}
+          max-size: 3G
+
+      - name: Decode release keystore
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$SIGNING_KEYSTORE_BASE64"
+          printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          test -s "$RUNNER_TEMP/release.keystore"
+
+      - name: Build signed release APK
+        working-directory: port/android
+        env:
+          USE_CCACHE: '1'
+          SIGNING_STORE_FILE: ${{ runner.temp }}/release.keystore
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          test -n "$SIGNING_STORE_PASSWORD"
+          test -n "$SIGNING_KEY_ALIAS"
+          test -n "$SIGNING_KEY_PASSWORD"
+          gradle assembleRelease --no-daemon --stacktrace --build-cache
+
+      - name: Verify APK and signature
+        run: |
+          APK=port/android/app/build/outputs/apk/release/app-release.apk
+          test -f "$APK"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$APK"
+          python3 - "$APK" <<'PY'
+          import sys, zipfile
+          apk = sys.argv[1]
+          with zipfile.ZipFile(apk) as z:
+              names = z.namelist()
+              for needed in ("lib/arm64-v8a/libSDL2.so", "lib/arm64-v8a/libmain.so",
+                             "classes.dex", "AndroidManifest.xml"):
+                  if needed not in names:
+                      sys.exit("APK missing " + needed)
+          print("APK contains SDL2, libmain.so, classes.dex and the manifest")
+          PY
+
+      - name: Name APK
+        id: name_apk
+        run: |
+          VERSION_NAME=$(sed -n "s/^[[:space:]]*versionName '\([^']*\)'.*/\1/p" port/android/app/build.gradle | head -n 1)
+          test -n "$VERSION_NAME"
+          APK_NAME="SA-MP-Android-Port-${VERSION_NAME}.apk"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          cp port/android/app/build/outputs/apk/release/app-release.apk "dist/$APK_NAME"
+          sha256sum "dist/$APK_NAME"
+
+      - name: Upload signed release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: samp-port-release-apk
+          path: dist/${{ steps.name_apk.outputs.apk_name }}
+          if-no-files-found: error

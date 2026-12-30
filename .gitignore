@@ -17,3 +17,8 @@ __pycache__/
 
 # CI release signing key, never commit
 port/android/keystore/release.keystore
+
+# local secrets, never commit
+.env
+*.jks
+*.keystore

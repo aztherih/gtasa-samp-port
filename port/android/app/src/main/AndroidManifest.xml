@@ -27,7 +27,7 @@
 
         <!-- The launcher: game folder, display, driver and touch settings. -->
         <activity
-            android:name="mu.alma.gtasa.port.GateActivity"
+            android:name="com.alyn.sampport.GateActivity"
             android:exported="true"
             android:screenOrientation="sensorLandscape"
             android:windowSoftInputMode="adjustResize"
@@ -42,7 +42,7 @@
 
         <!-- SDL's activity with the on-screen gamepad on top. -->
         <activity
-            android:name="mu.alma.gtasa.port.GameActivity"
+            android:name="com.alyn.sampport.GameActivity"
             android:exported="false"
             android:screenOrientation="sensorLandscape"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|density|smallestScreenSize"

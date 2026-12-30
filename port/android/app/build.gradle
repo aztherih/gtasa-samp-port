@@ -11,12 +11,12 @@ if (System.getenv('USE_CCACHE') == '1') {
 }
 
 android {
-    namespace 'mu.alma.gtasa.port'
+    namespace 'com.alyn.sampport'
     compileSdk 34
     ndkVersion '26.1.10909125'
 
     defaultConfig {
-        applicationId 'mu.alma.gtasa.port'
+        applicationId 'com.alyn.sampport'
         minSdk 24
         targetSdk 34
         versionCode 27000001
