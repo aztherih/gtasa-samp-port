@@ -11,6 +11,13 @@
 - Stored keystore base64 and passwords as GitHub repo secrets.
 - Created public repo `aztherih/gtasa-samp-port` and pushed branch `samp-port`.
 
+## CI result
+
+- Run URL: https://github.com/aztherih/gtasa-samp-port/actions/runs/52864124478
+- Result: success (push event, branch `samp-port`).
+- Artifact: `samp-port-release-apk` (5,857,016 bytes).
+- Signed APK verified with apksigner; certificate CN=SA-MP Android Port.
+
 ## Next
 
 - See `docs/PLAN.md`.
