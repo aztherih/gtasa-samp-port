@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 class SampNetwork {
 public:
@@ -37,6 +38,39 @@ public:
         int ammo[3] = {0, 0, 0};
     };
 
+    // One other player or NPC in the world, filled from the server RPCs and
+    // sync packets. Read with copyRemotePlayers on the game thread.
+    struct RemotePlayer {
+        int id = -1;
+        int npc = 0;
+        int model = 0;
+        int color = 0;
+        int active = 0;  // 1 while the server keeps the ped in the world
+        int vehicle = -1;
+        int seat = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        float qw = 1.0f;
+        float qx = 0.0f;
+        float qy = 0.0f;
+        float qz = 0.0f;
+    };
+
+    // One server vehicle, filled from RPC 164 and the sync packets.
+    struct RemoteVehicle {
+        int id = -1;
+        int model = 0;
+        int active = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        float qw = 1.0f;
+        float qx = 0.0f;
+        float qy = 0.0f;
+        float qz = 0.0f;
+    };
+
     struct Event {
         enum Type {
             Connected,
@@ -46,6 +80,9 @@ public:
             ConnectionFailed,
             Spawn,
             SetPlayerWantedLevel,
+            GiveWeapon,
+            ResetWeapons,
+            SetArmedWeapon,
         };
 
         Type type = Disconnected;
@@ -53,6 +90,7 @@ public:
         std::string text;
         int reason = 0;
         int value = 0;
+        int value2 = 0;
         SpawnInfo spawn;
     };
 
@@ -97,6 +135,11 @@ public:
     // Current connection phase (Phase enum).
     int phase() const { return phase_.load(std::memory_order_acquire); }
 
+    // Copy the active remote players/vehicles into the caller arrays.
+    // Returns the number of entries written (at most maxCount).
+    int copyRemotePlayers(RemotePlayer *out, int maxCount) const;
+    int copyRemoteVehicles(RemoteVehicle *out, int maxCount) const;
+
     // Last failure text, empty when there was no failure.
     std::string failureText() const;
 
@@ -106,6 +149,20 @@ private:
     void pushEvent(Event event);
     void setFailure(const std::string &text);
     void log(const char *format, ...) const;
+
+    // Remote entity state, guarded by remoteMutex_.
+    void resetRemoteState();
+    void handleServerJoin(const unsigned char *data, int bytes);
+    void handleServerQuit(const unsigned char *data, int bytes);
+    void handleWorldPlayerAdd(const unsigned char *data, int bytes);
+    void handleWorldPlayerRemove(const unsigned char *data, int bytes);
+    void handleWorldVehicleAdd(const unsigned char *data, int bytes);
+    void handleWorldVehicleRemove(const unsigned char *data, int bytes);
+    void handleSyncPacket(unsigned char id, const unsigned char *data, int bytes);
+
+    mutable std::mutex remoteMutex_;
+    std::vector<RemotePlayer> remotePlayers_;
+    std::vector<RemoteVehicle> remoteVehicles_;
 
     std::thread thread_;
     std::atomic<bool> running_{false};

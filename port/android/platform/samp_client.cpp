@@ -24,6 +24,11 @@
 
 extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info);
 extern "C" void PortSampGameSetWantedLevel(int level);
+extern "C" void PortSampGameGiveWeapon(int weapon, int ammo);
+extern "C" void PortSampGameResetWeapons(void);
+extern "C" void PortSampGameSetArmedWeapon(int weapon);
+extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int playerCount,
+                                         const PortSampRemoteVehicle *vehicles, int vehicleCount);
 extern "C" void PortDebugTrace(const char *stage, const char *detail);
 extern "C" void PortDebugTracef(const char *stage, const char *format, ...);
 
@@ -39,6 +44,18 @@ bool g_spawnPending = false;
 bool g_spawned = false;
 PortSampSpawnInfo g_spawnInfo = {};
 bool g_spawnFailureLogged = false;
+
+// Weapon RPCs can arrive before the local ped exists. Keep them here until the
+// player is spawned, then apply them in order.
+struct PendingWeapon {
+    int kind;  // 1 = give, 2 = reset, 3 = set armed
+    int weapon;
+    int ammo;
+};
+std::deque<PendingWeapon> g_pendingWeapons;
+
+PortSampRemotePlayer g_remotePlayers[PORT_SAMP_MAX_REMOTE_PLAYERS];
+PortSampRemoteVehicle g_remoteVehicles[PORT_SAMP_MAX_REMOTE_VEHICLES];
 
 SampNetwork &net()
 {
@@ -124,6 +141,25 @@ extern "C" void PortSampTick(void)
                 PortDebugTracef("samp", "network event: SetPlayerWantedLevel %d", event.value);
                 wantedLevel = event.value;
                 break;
+            case SampNetwork::Event::GiveWeapon: {
+                PendingWeapon action = {1, event.value, event.value2};
+                g_pendingWeapons.push_back(action);
+                PortDebugTracef("samp", "network event: GiveWeapon %d ammo %d", event.value,
+                                event.value2);
+                break;
+            }
+            case SampNetwork::Event::ResetWeapons: {
+                PendingWeapon action = {2, 0, 0};
+                g_pendingWeapons.push_back(action);
+                PortDebugTrace("samp", "network event: ResetWeapons");
+                break;
+            }
+            case SampNetwork::Event::SetArmedWeapon: {
+                PendingWeapon action = {3, event.value, 0};
+                g_pendingWeapons.push_back(action);
+                PortDebugTracef("samp", "network event: SetArmedWeapon %d", event.value);
+                break;
+            }
             case SampNetwork::Event::ConnectionFailed:
                 set_status_locked("Connection failed: " +
                                   (event.text.empty() ? std::string("rejected") : event.text));
@@ -175,6 +211,37 @@ extern "C" void PortSampTick(void)
             }
         }
     }
+
+    // Apply queued weapon RPCs once the local player ped exists.
+    bool spawnedNow = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        spawnedNow = g_spawned;
+    }
+    if (spawnedNow) {
+        std::deque<PendingWeapon> actions;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            actions.swap(g_pendingWeapons);
+        }
+        for (const PendingWeapon &action : actions) {
+            if (action.kind == 1)
+                PortSampGameGiveWeapon(action.weapon, action.ammo);
+            else if (action.kind == 2)
+                PortSampGameResetWeapons();
+            else if (action.kind == 3)
+                PortSampGameSetArmedWeapon(action.weapon);
+        }
+    }
+
+    // Push the remote player and vehicle snapshot to the game bridge. After a
+    // disconnect the snapshot is empty, so the bridge removes the old entities.
+    {
+        int playerCount = network.copyRemotePlayers(g_remotePlayers, PORT_SAMP_MAX_REMOTE_PLAYERS);
+        int vehicleCount =
+            network.copyRemoteVehicles(g_remoteVehicles, PORT_SAMP_MAX_REMOTE_VEHICLES);
+        PortSampGameApplyRemote(g_remotePlayers, playerCount, g_remoteVehicles, vehicleCount);
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -222,6 +289,7 @@ Java_com_alyn_sampport_SampClient_connect(JNIEnv *env, jclass clazz, jstring hos
         g_spawned = false;
         g_spawnInfo = PortSampSpawnInfo();
         g_spawnFailureLogged = false;
+        g_pendingWeapons.clear();
     }
     std::string serial = samp::proto::key::generate("samp_clone", 1001);
     if (!network.connect(hostText, static_cast<std::uint16_t>(portValue), nickText, serial,

@@ -20,6 +20,7 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -45,6 +46,15 @@ constexpr int kRpcRequestClass = 128;
 constexpr int kRpcRequestSpawn = 129;
 constexpr int kRpcPlayerSpawn = 52;
 constexpr int kRpcSetPlayerWantedLevel = 133;
+constexpr int kRpcResetPlayerWeapons = 21;
+constexpr int kRpcGivePlayerWeapon = 22;
+constexpr int kRpcSetPlayerArmedWeapon = 67;
+constexpr int kRpcWorldPlayerAdd = 32;
+constexpr int kRpcServerJoin = 137;
+constexpr int kRpcServerQuit = 138;
+constexpr int kRpcWorldPlayerRemove = 163;
+constexpr int kRpcWorldVehicleAdd = 164;
+constexpr int kRpcWorldVehicleRemove = 165;
 constexpr int kPollSleepMs = 5;
 constexpr int kConnectTimeoutMs = 20000;
 
@@ -105,6 +115,87 @@ std::string read_text(const unsigned char *data, int bytes, int offset, int leng
     if (offset < 0 || length <= 0 || offset + length > bytes)
         return std::string();
     return std::string(reinterpret_cast<const char *>(data + offset), static_cast<size_t>(length));
+}
+
+std::uint16_t read_u16(const unsigned char *data)
+{
+    return static_cast<std::uint16_t>(data[0] | (data[1] << 8));
+}
+
+std::uint32_t read_u32(const unsigned char *data)
+{
+    return static_cast<std::uint32_t>(data[0]) | (static_cast<std::uint32_t>(data[1]) << 8) |
+           (static_cast<std::uint32_t>(data[2]) << 16) |
+           (static_cast<std::uint32_t>(data[3]) << 24);
+}
+
+std::int32_t read_i32(const unsigned char *data)
+{
+    return static_cast<std::int32_t>(read_u32(data));
+}
+
+float read_f32(const unsigned char *data)
+{
+    std::uint32_t bits = read_u32(data);
+    float value = 0.0f;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+// Remote sync rotation (SampSourceClone netgame.cpp NativeSyncBitStream::ReadQuaternion).
+void read_quaternion(RakNet::BitStream &in, float &w, float &x, float &y, float &z)
+{
+    bool wNegative = false, xNegative = false, yNegative = false, zNegative = false;
+    unsigned short cx = 0, cy = 0, cz = 0;
+    in.Read(wNegative);
+    in.Read(xNegative);
+    in.Read(yNegative);
+    in.Read(zNegative);
+    in.Read(cx);
+    in.Read(cy);
+    in.Read(cz);
+    x = static_cast<float>(cx) * (1.0f / 65535.0f);
+    y = static_cast<float>(cy) * (1.0f / 65535.0f);
+    z = static_cast<float>(cz) * (1.0f / 65535.0f);
+    if (xNegative)
+        x = -x;
+    if (yNegative)
+        y = -y;
+    if (zNegative)
+        z = -z;
+    float difference = 1.0f - x * x - y * y - z * z;
+    if (difference < 0.0f)
+        difference = 0.0f;
+    w = std::sqrt(difference);
+    if (wNegative)
+        w = -w;
+}
+
+bool read_vec3(RakNet::BitStream &in, float &x, float &y, float &z)
+{
+    char raw[12];
+    if (!in.Read(raw, 12))
+        return false;
+    std::memcpy(&x, raw + 0, 4);
+    std::memcpy(&y, raw + 4, 4);
+    std::memcpy(&z, raw + 8, 4);
+    return true;
+}
+
+SampNetwork::RemotePlayer *find_remote_player(std::vector<SampNetwork::RemotePlayer> &players, int id)
+{
+    for (size_t i = 0; i < players.size(); ++i)
+        if (players[i].id == id)
+            return &players[i];
+    return nullptr;
+}
+
+SampNetwork::RemoteVehicle *find_remote_vehicle(std::vector<SampNetwork::RemoteVehicle> &vehicles, int id)
+{
+    for (size_t i = 0; i < vehicles.size(); ++i)
+        if (vehicles[i].id == id)
+            return &vehicles[i];
+    return nullptr;
 }
 
 }  // namespace
@@ -202,6 +293,300 @@ bool SampNetwork::drainEvent(Event &out)
     return true;
 }
 
+void SampNetwork::resetRemoteState()
+{
+    std::lock_guard<std::mutex> lock(remoteMutex_);
+    remotePlayers_.clear();
+    remoteVehicles_.clear();
+}
+
+int SampNetwork::copyRemotePlayers(RemotePlayer *out, int maxCount) const
+{
+    if (!out || maxCount <= 0)
+        return 0;
+    std::lock_guard<std::mutex> lock(remoteMutex_);
+    int count = 0;
+    for (size_t i = 0; i < remotePlayers_.size() && count < maxCount; ++i)
+        out[count++] = remotePlayers_[i];
+    return count;
+}
+
+int SampNetwork::copyRemoteVehicles(RemoteVehicle *out, int maxCount) const
+{
+    if (!out || maxCount <= 0)
+        return 0;
+    std::lock_guard<std::mutex> lock(remoteMutex_);
+    int count = 0;
+    for (size_t i = 0; i < remoteVehicles_.size() && count < maxCount; ++i)
+        out[count++] = remoteVehicles_[i];
+    return count;
+}
+
+void SampNetwork::handleServerJoin(const unsigned char *data, int bytes)
+{
+    if (bytes < 8)
+        return;
+    int id = read_u16(data);
+    int color = static_cast<int>(read_u32(data + 2));
+    int npc = data[6] ? 1 : 0;
+    int length = data[7];
+    if (length > 24)
+        length = 24;
+    std::string name = read_text(data, bytes, 8, length);
+    {
+        std::lock_guard<std::mutex> lock(remoteMutex_);
+        RemotePlayer *player = find_remote_player(remotePlayers_, id);
+        if (!player) {
+            RemotePlayer entry;
+            entry.id = id;
+            remotePlayers_.push_back(entry);
+            player = &remotePlayers_.back();
+        }
+        player->color = color;
+        player->npc = npc;
+    }
+    log("RX RPC %d ServerJoin id=%d npc=%d color=%08x name='%s'", kRpcServerJoin, id, npc,
+        color, name.c_str());
+}
+
+void SampNetwork::handleServerQuit(const unsigned char *data, int bytes)
+{
+    if (bytes < 2)
+        return;
+    int id = read_u16(data);
+    {
+        std::lock_guard<std::mutex> lock(remoteMutex_);
+        for (size_t i = 0; i < remotePlayers_.size(); ++i) {
+            if (remotePlayers_[i].id == id) {
+                remotePlayers_.erase(remotePlayers_.begin() + static_cast<long>(i));
+                break;
+            }
+        }
+    }
+    log("RX RPC %d ServerQuit id=%d", kRpcServerQuit, id);
+}
+
+void SampNetwork::handleWorldPlayerAdd(const unsigned char *data, int bytes)
+{
+    if (bytes < 54)
+        return;
+    int id = read_u16(data);
+    int team = data[2];
+    int model = read_i32(data + 3);
+    float x = read_f32(data + 11);
+    float y = read_f32(data + 15);
+    float z = read_f32(data + 19);
+    float rot = read_f32(data + 23);
+    int color = static_cast<int>(read_u32(data + 27));
+    // Server rotation is in degrees about the Z axis.
+    float half = rot * 3.14159265f / 360.0f;
+    {
+        std::lock_guard<std::mutex> lock(remoteMutex_);
+        RemotePlayer *player = find_remote_player(remotePlayers_, id);
+        if (!player) {
+            RemotePlayer entry;
+            entry.id = id;
+            remotePlayers_.push_back(entry);
+            player = &remotePlayers_.back();
+        }
+        player->active = 1;
+        player->model = model;
+        player->color = color;
+        player->x = x;
+        player->y = y;
+        player->z = z;
+        player->qw = std::cos(half);
+        player->qx = 0.0f;
+        player->qy = 0.0f;
+        player->qz = std::sin(half);
+        player->vehicle = -1;
+    }
+    log("RX RPC %d WorldPlayerAdd id=%d team=%d model=%d pos=%.1f %.1f %.1f rot=%.1f",
+        kRpcWorldPlayerAdd, id, team, model, x, y, z, rot);
+}
+
+void SampNetwork::handleWorldPlayerRemove(const unsigned char *data, int bytes)
+{
+    if (bytes < 2)
+        return;
+    int id = read_u16(data);
+    std::lock_guard<std::mutex> lock(remoteMutex_);
+    if (RemotePlayer *player = find_remote_player(remotePlayers_, id)) {
+        player->active = 0;
+        player->vehicle = -1;
+    }
+}
+
+void SampNetwork::handleWorldVehicleAdd(const unsigned char *data, int bytes)
+{
+    if (bytes < 40)
+        return;
+    int id = read_u16(data);
+    int model = read_i32(data + 2);
+    float x = read_f32(data + 6);
+    float y = read_f32(data + 10);
+    float z = read_f32(data + 14);
+    float rot = read_f32(data + 18);
+    float half = rot * 3.14159265f / 360.0f;
+    {
+        std::lock_guard<std::mutex> lock(remoteMutex_);
+        RemoteVehicle *vehicle = find_remote_vehicle(remoteVehicles_, id);
+        if (!vehicle) {
+            RemoteVehicle entry;
+            entry.id = id;
+            remoteVehicles_.push_back(entry);
+            vehicle = &remoteVehicles_.back();
+        }
+        vehicle->active = 1;
+        vehicle->model = model;
+        vehicle->x = x;
+        vehicle->y = y;
+        vehicle->z = z;
+        vehicle->qw = std::cos(half);
+        vehicle->qx = 0.0f;
+        vehicle->qy = 0.0f;
+        vehicle->qz = std::sin(half);
+    }
+    log("RX RPC %d WorldVehicleAdd id=%d model=%d pos=%.1f %.1f %.1f rot=%.1f", kRpcWorldVehicleAdd,
+        id, model, x, y, z, rot);
+}
+
+void SampNetwork::handleWorldVehicleRemove(const unsigned char *data, int bytes)
+{
+    if (bytes < 2)
+        return;
+    int id = read_u16(data);
+    {
+        std::lock_guard<std::mutex> lock(remoteMutex_);
+        for (size_t i = 0; i < remoteVehicles_.size(); ++i) {
+            if (remoteVehicles_[i].id == id) {
+                remoteVehicles_.erase(remoteVehicles_.begin() + static_cast<long>(i));
+                break;
+            }
+        }
+    }
+    log("RX RPC %d WorldVehicleRemove id=%d", kRpcWorldVehicleRemove, id);
+}
+
+void SampNetwork::handleSyncPacket(unsigned char id, const unsigned char *data, int bytes)
+{
+    if (bytes < 4)
+        return;
+    if (id != 40 && id != 200 && id != 207 && id != 209 && id != 211)
+        return;
+    RakNet::BitStream in(const_cast<unsigned char *>(data), bytes, false);
+    unsigned char packetId = 0;
+    if (data[0] == 40) {
+        int timestamp = 0;
+        in.IgnoreBits(8);
+        in.Read(timestamp);
+    }
+    if (!in.Read(packetId))
+        return;
+    unsigned short playerId = 0;
+    if (!in.Read(playerId))
+        return;
+
+    if (packetId == 207) {
+        bool hasLeftRight = false, hasUpDown = false;
+        unsigned short leftRight = 0, upDown = 0, keys = 0;
+        in.Read(hasLeftRight);
+        if (hasLeftRight)
+            in.Read(leftRight);
+        in.Read(hasUpDown);
+        if (hasUpDown)
+            in.Read(upDown);
+        in.Read(keys);
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        if (!read_vec3(in, x, y, z))
+            return;
+        float qw = 1.0f, qx = 0.0f, qy = 0.0f, qz = 0.0f;
+        read_quaternion(in, qw, qx, qy, qz);
+        std::lock_guard<std::mutex> lock(remoteMutex_);
+        RemotePlayer *player = find_remote_player(remotePlayers_, playerId);
+        if (!player)
+            return;
+        player->active = 1;
+        player->x = x;
+        player->y = y;
+        player->z = z;
+        player->qw = qw;
+        player->qx = qx;
+        player->qy = qy;
+        player->qz = qz;
+        player->vehicle = -1;
+    } else if (packetId == 200) {
+        unsigned short vehicleId = 0, leftRight = 0, upDown = 0, keys = 0;
+        if (!in.Read(vehicleId))
+            return;
+        in.Read(leftRight);
+        in.Read(upDown);
+        in.Read(keys);
+        float qw = 1.0f, qx = 0.0f, qy = 0.0f, qz = 0.0f;
+        read_quaternion(in, qw, qx, qy, qz);
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        if (!read_vec3(in, x, y, z))
+            return;
+        std::lock_guard<std::mutex> lock(remoteMutex_);
+        if (RemoteVehicle *vehicle = find_remote_vehicle(remoteVehicles_, vehicleId)) {
+            vehicle->active = 1;
+            vehicle->x = x;
+            vehicle->y = y;
+            vehicle->z = z;
+            vehicle->qw = qw;
+            vehicle->qx = qx;
+            vehicle->qy = qy;
+            vehicle->qz = qz;
+        }
+        if (RemotePlayer *player = find_remote_player(remotePlayers_, playerId)) {
+            player->active = 1;
+            player->x = x;
+            player->y = y;
+            player->z = z;
+            player->qw = qw;
+            player->qx = qx;
+            player->qy = qy;
+            player->qz = qz;
+            player->vehicle = vehicleId;
+        }
+    } else if (packetId == 211) {
+        char block[24];
+        if (!in.Read(block, 24))
+            return;
+        unsigned short vehicleId = static_cast<unsigned short>(block[0] & 0xff | (block[1] & 0xff) << 8);
+        unsigned char seat = static_cast<unsigned char>(block[2] & 0x3f);
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        std::memcpy(&x, block + 12, 4);
+        std::memcpy(&y, block + 16, 4);
+        std::memcpy(&z, block + 20, 4);
+        std::lock_guard<std::mutex> lock(remoteMutex_);
+        if (RemotePlayer *player = find_remote_player(remotePlayers_, playerId)) {
+            player->active = 1;
+            player->vehicle = vehicleId;
+            player->seat = seat;
+            player->x = x;
+            player->y = y;
+            player->z = z;
+        }
+    } else if (packetId == 209) {
+        char block[67];
+        if (!in.Read(block, 67))
+            return;
+        unsigned short vehicleId = static_cast<unsigned short>(block[0] & 0xff | (block[1] & 0xff) << 8);
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        std::memcpy(&x, block + 27, 4);
+        std::memcpy(&y, block + 31, 4);
+        std::memcpy(&z, block + 35, 4);
+        std::lock_guard<std::mutex> lock(remoteMutex_);
+        if (RemoteVehicle *vehicle = find_remote_vehicle(remoteVehicles_, vehicleId)) {
+            vehicle->active = 1;
+            vehicle->x = x;
+            vehicle->y = y;
+            vehicle->z = z;
+        }
+    }
+}
+
 bool SampNetwork::connect(const std::string &host, std::uint16_t port,
                           const std::string &nickname, const std::string &serial,
                           const std::string &version)
@@ -260,6 +645,7 @@ bool SampNetwork::connect(const std::string &host, std::uint16_t port,
         std::lock_guard<std::mutex> lock(statusMutex_);
         failure_.clear();
     }
+    resetRemoteState();
     connected_.store(false);
     playerInit_.store(false);
     chatSent_.store(0);
@@ -283,6 +669,7 @@ void SampNetwork::disconnect()
     running_.store(false);
     connected_.store(false);
     phase_.store(Idle, std::memory_order_release);
+    resetRemoteState();
 }
 
 bool SampNetwork::sendChat(const std::string &text)
@@ -511,6 +898,78 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
     client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcRequestClass), on_request_class);
     client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcRequestSpawn), on_request_spawn);
     client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcSetPlayerWantedLevel), on_set_player_wanted_level);
+    auto on_server_join = [](RPCParameters *params) {
+        if (g_active)
+            g_active->handleServerJoin(params->input,
+                                      static_cast<int>((params->numberOfBitsOfData + 7) / 8));
+    };
+    auto on_server_quit = [](RPCParameters *params) {
+        if (g_active)
+            g_active->handleServerQuit(params->input,
+                                       static_cast<int>((params->numberOfBitsOfData + 7) / 8));
+    };
+    auto on_world_player_add = [](RPCParameters *params) {
+        if (g_active)
+            g_active->handleWorldPlayerAdd(params->input,
+                                           static_cast<int>((params->numberOfBitsOfData + 7) / 8));
+    };
+    auto on_world_player_remove = [](RPCParameters *params) {
+        if (g_active)
+            g_active->handleWorldPlayerRemove(
+                params->input, static_cast<int>((params->numberOfBitsOfData + 7) / 8));
+    };
+    auto on_world_vehicle_add = [](RPCParameters *params) {
+        if (g_active)
+            g_active->handleWorldVehicleAdd(params->input,
+                                            static_cast<int>((params->numberOfBitsOfData + 7) / 8));
+    };
+    auto on_world_vehicle_remove = [](RPCParameters *params) {
+        if (g_active)
+            g_active->handleWorldVehicleRemove(
+                params->input, static_cast<int>((params->numberOfBitsOfData + 7) / 8));
+    };
+    auto on_give_player_weapon = [](RPCParameters *params) {
+        const unsigned char *data = params->input;
+        int bytes = static_cast<int>((params->numberOfBitsOfData + 7) / 8);
+        if (bytes < 8 || !g_active)
+            return;
+        int weapon = read_i32(data + 0);
+        int ammo = read_i32(data + 4);
+        g_active->log("RX RPC %d GivePlayerWeapon weapon=%d ammo=%d", kRpcGivePlayerWeapon,
+                      weapon, ammo);
+        Event event;
+        event.type = Event::GiveWeapon;
+        event.value = weapon;
+        event.value2 = ammo;
+        g_active->pushEvent(event);
+    };
+    auto on_reset_player_weapons = [](RPCParameters *params) {
+        (void)params;
+        if (!g_active)
+            return;
+        Event event;
+        event.type = Event::ResetWeapons;
+        g_active->pushEvent(event);
+    };
+    auto on_set_player_armed_weapon = [](RPCParameters *params) {
+        const unsigned char *data = params->input;
+        int bytes = static_cast<int>((params->numberOfBitsOfData + 7) / 8);
+        if (bytes < 4 || !g_active)
+            return;
+        Event event;
+        event.type = Event::SetArmedWeapon;
+        event.value = read_i32(data + 0);
+        g_active->pushEvent(event);
+    };
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcServerJoin), on_server_join);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcServerQuit), on_server_quit);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcWorldPlayerAdd), on_world_player_add);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcWorldPlayerRemove), on_world_player_remove);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcWorldVehicleAdd), on_world_vehicle_add);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcWorldVehicleRemove), on_world_vehicle_remove);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcGivePlayerWeapon), on_give_player_weapon);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcResetPlayerWeapons), on_reset_player_weapons);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcSetPlayerArmedWeapon), on_set_player_armed_weapon);
     client.SetPassword("");
 
     bool initiated = client.Connect(ip, port, 0, 0, 2);
@@ -604,7 +1063,9 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
             unsigned char id = bytes > 0 ? packet->data[0] : 0;
             log("RX packet %u bytes=%u", id, bytes);
 
-            if (id == ID_AUTH_KEY) {
+            if (id == 40 || id == 200 || id == 207 || id == 209 || id == 211) {
+                handleSyncPacket(id, packet->data, static_cast<int>(bytes));
+            } else if (id == ID_AUTH_KEY) {
                 if (bytes >= 2) {
                     unsigned int length = packet->data[1];
                     if (2 + length > bytes)

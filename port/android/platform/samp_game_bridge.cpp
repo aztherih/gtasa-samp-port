@@ -15,10 +15,26 @@
 #include "Core/Pad.h"
 #include "Core/Camera.h"
 #include "Peds/PlayerPed.h"
+#include "Peds/CivilianPed.h"
+#include "Peds/PedType.h"
+#include "Peds/population.h"
 #include "FrontEnd/Frontend.h"
 #include "Control/script.h"
 #include "Renderer/Streaming.h"
 #include "ModelInfo/ModelInfo.h"
+#include "ModelInfo/VehicleModelInfo.h"
+#include "Vehicles/Vehicle.h"
+#include "Vehicles/Automobile.h"
+#include "Vehicles/Bike.h"
+#include "Vehicles/Bmx.h"
+#include "Vehicles/Boat.h"
+#include "Vehicles/Heli.h"
+#include "Vehicles/MonsterTruck.h"
+#include "Vehicles/Planes.h"
+#include "Vehicles/QuadBike.h"
+#include "Vehicles/Trailer.h"
+#include "Maths/matrix.h"
+#include "Maths/Quaternion.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -159,4 +175,264 @@ extern "C" void PortSampGameSetWantedLevel(int level)
         level = 6;
     CGame::SetWantedLevel(static_cast<uint8>(level));
     GTASA_TRACEF("samp", "wanted level -> %d", level);
+}
+
+// ---- server weapons for the local player ---------------------------------
+
+extern "C" void PortSampGameGiveWeapon(int weapon, int ammo)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped)
+        return;
+    if (weapon <= 0 || weapon >= 47)
+        return;
+    if (ammo < 0)
+        ammo = 0;
+    ped->GiveWeapon(static_cast<eWeaponType>(weapon), static_cast<UInt32>(ammo), false);
+    fprintf(stderr, "samp: GiveWeapon %d ammo %d\n", weapon, ammo);
+    GTASA_TRACEF("samp", "weapon given: %d ammo %d", weapon, ammo);
+}
+
+extern "C" void PortSampGameResetWeapons(void)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped)
+        return;
+    ped->ClearWeapons();
+    fprintf(stderr, "samp: ResetPlayerWeapons\n");
+}
+
+extern "C" void PortSampGameSetArmedWeapon(int weapon)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped || weapon < 0 || weapon > 46)
+        return;
+    ped->SetCurrentWeapon(static_cast<eWeaponType>(weapon));
+}
+
+// ---- remote players, NPCs and vehicles -----------------------------------
+
+namespace {
+
+constexpr int kRemoteSlots = 64;
+
+struct RemoteVehicleSlot {
+    CVehicle *vehicle;
+    int id;
+    int model;
+    float x, y, z;
+    float qw, qx, qy, qz;
+    unsigned int seen;
+};
+
+struct RemotePedSlot {
+    CPed *ped;
+    int id;
+    int model;
+    int vehicle;
+    float x, y, z;
+    float qw, qx, qy, qz;
+    unsigned int seen;
+};
+
+RemoteVehicleSlot g_remoteVehicleSlots[kRemoteSlots];
+RemotePedSlot g_remotePedSlots[kRemoteSlots];
+unsigned int g_remoteFrame = 0;
+
+void ApplyRemoteMatrix(CEntity *entity, float x, float y, float z, float qw, float qx,
+                       float qy, float qz)
+{
+    CMatrix mat;
+    mat.SetTranslate(x, y, z);
+    CQuaternion q;
+    q.x = qx;
+    q.y = qy;
+    q.z = qz;
+    q.w = qw;
+    q.Normalise();
+    mat.SetRotate(q);
+    entity->SetMatrix(mat);
+}
+
+CVehicle *CreateRemoteVehicle(int model, float x, float y, float z)
+{
+    CBaseModelInfo *base = CModelInfo::GetModelInfo(model);
+    if (!base)
+        return nullptr;
+    CVehicleModelInfo *modelInfo = static_cast<CVehicleModelInfo *>(base);
+    CVehicle *vehicle = nullptr;
+    switch (modelInfo->GetVehicleClass()) {
+    case VEHICLE_TYPE_MONSTERTRUCK:
+        vehicle = new CMonsterTruck(model, RANDOM_VEHICLE);
+        break;
+    case VEHICLE_TYPE_QUADBIKE:
+        vehicle = new CQuadBike(model, RANDOM_VEHICLE);
+        break;
+    case VEHICLE_TYPE_HELI:
+        vehicle = new CHeli(model, RANDOM_VEHICLE);
+        break;
+    case VEHICLE_TYPE_PLANE:
+        vehicle = new CPlane(model, RANDOM_VEHICLE);
+        break;
+    case VEHICLE_TYPE_BIKE:
+        vehicle = new CBike(model, RANDOM_VEHICLE);
+        break;
+    case VEHICLE_TYPE_BMX:
+        vehicle = new CBmx(model, RANDOM_VEHICLE);
+        break;
+    case VEHICLE_TYPE_TRAILER:
+        vehicle = new CTrailer(model, RANDOM_VEHICLE);
+        break;
+    case VEHICLE_TYPE_BOAT:
+        vehicle = new CBoat(model, RANDOM_VEHICLE);
+        break;
+    default:
+        vehicle = new CAutomobile(model, RANDOM_VEHICLE, true);
+        break;
+    }
+    if (!vehicle)
+        return nullptr;
+    vehicle->SetPosition(x, y, z);
+    vehicle->SetOrientation(0.0f, 0.0f, 0.0f);
+    vehicle->SetStatus(STATUS_ABANDONED);
+    vehicle->SetCarDoorLocks(CARLOCK_UNLOCKED);
+    CWorld::Add(vehicle);
+    return vehicle;
+}
+
+}  // namespace
+
+extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int playerCount,
+                                         const PortSampRemoteVehicle *vehicles, int vehicleCount)
+{
+    if (!CStreaming::IsInitialised() || !FindPlayerPed())
+        return;
+    ++g_remoteFrame;
+    if (g_remoteFrame == 0)
+        g_remoteFrame = 1;
+
+    // Vehicles first: peds in a vehicle are shown by the vehicle itself.
+    for (int i = 0; i < vehicleCount; ++i) {
+        const PortSampRemoteVehicle &in = vehicles[i];
+        if (!in.active || in.model < 400 || in.model > 611)
+            continue;
+        int slot = -1;
+        for (int s = 0; s < kRemoteSlots; ++s) {
+            if (g_remoteVehicleSlots[s].id == in.id && g_remoteVehicleSlots[s].vehicle) {
+                slot = s;
+                break;
+            }
+            if (slot < 0 && !g_remoteVehicleSlots[s].vehicle)
+                slot = s;
+        }
+        if (slot < 0)
+            continue;
+        RemoteVehicleSlot &entry = g_remoteVehicleSlots[slot];
+        if (!entry.vehicle || entry.id != in.id || entry.model != in.model) {
+            if (entry.vehicle) {
+                CWorld::Remove(entry.vehicle);
+                delete entry.vehicle;
+                entry.vehicle = nullptr;
+            }
+            if (!CStreaming::HasModelLoaded(in.model)) {
+                CStreaming::RequestModel(in.model, STRFLAG_PRIORITY_LOAD);
+                CStreaming::LoadAllRequestedModels(true);
+                if (!CStreaming::HasModelLoaded(in.model))
+                    continue;
+            }
+            entry.vehicle = CreateRemoteVehicle(in.model, in.x, in.y, in.z);
+            entry.id = in.id;
+            entry.model = in.model;
+            if (!entry.vehicle)
+                continue;
+            fprintf(stderr, "samp: remote vehicle created id=%d model=%d\n", in.id, in.model);
+        }
+        entry.x = in.x;
+        entry.y = in.y;
+        entry.z = in.z;
+        entry.qw = in.qw;
+        entry.qx = in.qx;
+        entry.qy = in.qy;
+        entry.qz = in.qz;
+        entry.seen = g_remoteFrame;
+        ApplyRemoteMatrix(entry.vehicle, entry.x, entry.y, entry.z, entry.qw, entry.qx, entry.qy,
+                          entry.qz);
+        entry.vehicle->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+        entry.vehicle->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+    }
+    for (int s = 0; s < kRemoteSlots; ++s) {
+        RemoteVehicleSlot &entry = g_remoteVehicleSlots[s];
+        if (entry.vehicle && entry.seen != g_remoteFrame) {
+            CWorld::Remove(entry.vehicle);
+            delete entry.vehicle;
+            fprintf(stderr, "samp: remote vehicle removed id=%d\n", entry.id);
+            entry.vehicle = nullptr;
+            entry.id = -1;
+            entry.model = 0;
+        }
+    }
+
+    // On-foot players and NPCs.
+    for (int i = 0; i < playerCount; ++i) {
+        const PortSampRemotePlayer &in = players[i];
+        if (!in.active || in.vehicle >= 0 || in.model < 1 || in.model > 311)
+            continue;
+        int slot = -1;
+        for (int s = 0; s < kRemoteSlots; ++s) {
+            if (g_remotePedSlots[s].id == in.id && g_remotePedSlots[s].ped) {
+                slot = s;
+                break;
+            }
+            if (slot < 0 && !g_remotePedSlots[s].ped)
+                slot = s;
+        }
+        if (slot < 0)
+            continue;
+        RemotePedSlot &entry = g_remotePedSlots[slot];
+        if (!entry.ped || entry.id != in.id || entry.model != in.model) {
+            if (entry.ped) {
+                CPopulation::RemovePed(entry.ped);
+                entry.ped = nullptr;
+            }
+            if (!CStreaming::HasModelLoaded(in.model)) {
+                CStreaming::RequestModel(in.model, STRFLAG_PRIORITY_LOAD);
+                CStreaming::LoadAllRequestedModels(true);
+                if (!CStreaming::HasModelLoaded(in.model))
+                    continue;
+            }
+            CPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, static_cast<UInt32>(in.model));
+            if (!ped)
+                continue;
+            ped->SetCharCreatedBy(MISSION_CHAR);
+            ped->SetPosition(in.x, in.y, in.z);
+            ped->SetOrientation(0.0f, 0.0f, 0.0f);
+            CWorld::Add(ped);
+            entry.ped = ped;
+            entry.id = in.id;
+            entry.model = in.model;
+            fprintf(stderr, "samp: remote ped created id=%d model=%d\n", in.id, in.model);
+        }
+        entry.x = in.x;
+        entry.y = in.y;
+        entry.z = in.z;
+        entry.qw = in.qw;
+        entry.qx = in.qx;
+        entry.qy = in.qy;
+        entry.qz = in.qz;
+        entry.vehicle = in.vehicle;
+        entry.seen = g_remoteFrame;
+        ApplyRemoteMatrix(entry.ped, entry.x, entry.y, entry.z, entry.qw, entry.qx, entry.qy,
+                          entry.qz);
+        entry.ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+    }
+    for (int s = 0; s < kRemoteSlots; ++s) {
+        RemotePedSlot &entry = g_remotePedSlots[s];
+        if (entry.ped && entry.seen != g_remoteFrame) {
+            CPopulation::RemovePed(entry.ped);
+            fprintf(stderr, "samp: remote ped removed id=%d\n", entry.id);
+            entry.ped = nullptr;
+            entry.id = -1;
+            entry.model = 0;
+        }
+    }
 }
