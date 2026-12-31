@@ -61,6 +61,13 @@ add_subdirectory("${SDL2_DIR}" "${CMAKE_BINARY_DIR}/SDL2" EXCLUDE_FROM_ALL)
 # It defines GTASA_CORE_OBJECTS (object libraries) in this scope.
 add_subdirectory("${REPO_ROOT}/port/android/game" "${CMAKE_BINARY_DIR}/game")
 
+# SA-MP network layer (net/ is its own folder): protocol, RakNet client transport,
+# and the app-layer SampNetwork wrapper. Linked into libmain.so for arm64-v8a.
+add_subdirectory("${REPO_ROOT}/net" "${CMAKE_BINARY_DIR}/samp_net" EXCLUDE_FROM_ALL)
+add_library(samp_android STATIC "${REPO_ROOT}/port/android/platform/samp_client.cpp")
+target_link_libraries(samp_android PRIVATE samp_network samp_proto samp_raknet_client android log)
+target_compile_options(samp_android PRIVATE -Wno-write-strings)
+
 # libmain.so: SDL_main + every game object. android.app.lib_name is "main".
 add_library(main SHARED main.c ${GTASA_CORE_OBJECTS})
 set_target_properties(main PROPERTIES LINKER_LANGUAGE CXX)
@@ -76,6 +83,10 @@ target_link_libraries(main
     SDL2::SDL2
     openal
     gtasa_vorbis
+    samp_proto
+    samp_raknet_client
+    samp_network
+    samp_android
     OpenSLES
     android
     log

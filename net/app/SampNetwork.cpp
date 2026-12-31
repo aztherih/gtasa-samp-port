@@ -1,0 +1,461 @@
+// SA-MP 0.3.DL network client. See SampNetwork.h for the threading contract.
+//
+// The handshake matches the SA-MP 0.3.DL-R1 client:
+//   packet 12  (ID_AUTH_KEY)      answer the server challenge (SHA-1 + mask)
+//   packet 34  (CONNECTION_REQUEST_ACCEPTED) send RPC 25 PlayerConnect
+//   RPC 139    (PlayerInit)       server accepted the player
+//   RPC 93/101 (SendClientMessage / Chat) server chat lines
+
+#include "SampNetwork.h"
+
+#include "RakClient.h"
+#include "SocketLayer.h"
+#include "BitStream.h"
+#include "PacketEnumerations.h"
+#include "NetworkTypes.h"
+
+#include "samp/proto/samp_auth.hpp"
+#include "samp/proto/sha1.hpp"
+
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+
+namespace {
+
+constexpr int kProtocolVersion = 0xfde;
+constexpr int kRpcJoin = 25;
+constexpr int kRpcConnectionRejected = 130;
+constexpr int kRpcPlayerInit = 139;
+constexpr int kRpcClientMessage = 93;
+constexpr int kRpcPlayerChat = 101;
+constexpr int kPollSleepMs = 5;
+constexpr int kConnectTimeoutMs = 20000;
+
+SampNetwork *g_active = nullptr;
+
+std::string auth_response(const std::string &challenge)
+{
+    samp::proto::Sha1 sha;
+    sha.reset();
+    sha.update(reinterpret_cast<const std::uint8_t *>(challenge.data()), challenge.size());
+    sha.finalize();
+    const std::uint8_t *digest = sha.digest();
+    std::uint8_t out[20];
+    for (int word = 0; word < 5; ++word) {
+        for (int byte = 0; byte < 4; ++byte) {
+            out[word * 4 + byte] = digest[word * 4 + (3 - byte)] ^
+                                   samp::proto::auth::kAnswerMask[word * 4 + byte];
+        }
+    }
+    static const char hex[] = "0123456789ABCDEF";
+    char text[41];
+    for (int i = 0; i < 20; ++i) {
+        text[i * 2] = hex[out[i] >> 4];
+        text[i * 2 + 1] = hex[out[i] & 0x0f];
+    }
+    text[40] = 0;
+    return std::string(text);
+}
+
+std::string read_text(const unsigned char *data, int bytes, int offset, int length)
+{
+    if (offset < 0 || length <= 0 || offset + length > bytes)
+        return std::string();
+    return std::string(reinterpret_cast<const char *>(data + offset), static_cast<size_t>(length));
+}
+
+}  // namespace
+
+SampNetwork::SampNetwork() = default;
+
+SampNetwork::~SampNetwork()
+{
+    disconnect();
+}
+
+void SampNetwork::log(const char *format, ...) const
+{
+    char line[1024];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_INFO, "SampNet", "%s", line);
+#else
+    std::printf("[SampNet] %s\n", line);
+    std::fflush(stdout);
+#endif
+}
+
+void SampNetwork::pushEvent(Event event)
+{
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    queue_.push_back(std::move(event));
+}
+
+bool SampNetwork::drainEvent(Event &out)
+{
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    if (queue_.empty())
+        return false;
+    out = std::move(queue_.front());
+    queue_.pop_front();
+    return true;
+}
+
+bool SampNetwork::connect(const std::string &host, std::uint16_t port,
+                          const std::string &nickname, const std::string &serial,
+                          const std::string &version)
+{
+    if (running_.load(std::memory_order_acquire))
+        return false;
+    if (host.empty() || port == 0 || nickname.empty())
+        return false;
+
+    {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        queue_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(sendMutex_);
+        outgoingChat_.clear();
+    }
+    connected_.store(false);
+    playerInit_.store(false);
+    chatSent_.store(0);
+    stop_.store(false);
+    running_.store(true);
+    thread_ = std::thread(&SampNetwork::threadMain, this, host, port, nickname, serial, version);
+    return true;
+}
+
+void SampNetwork::disconnect()
+{
+    stop_.store(true);
+    if (thread_.joinable()) {
+        if (thread_.get_id() != std::this_thread::get_id())
+            thread_.join();
+        else
+            thread_.detach();
+    }
+    running_.store(false);
+    connected_.store(false);
+}
+
+bool SampNetwork::sendChat(const std::string &text)
+{
+    if (!running_.load(std::memory_order_acquire) || text.empty())
+        return false;
+    std::lock_guard<std::mutex> lock(sendMutex_);
+    outgoingChat_.push_back(text);
+    return true;
+}
+
+void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string nickname,
+                             std::string serial, std::string version)
+{
+    log("connect host=%s port=%u nickname='%s' serial_len=%u version='%s'",
+        host.c_str(), static_cast<unsigned>(port), nickname.c_str(),
+        static_cast<unsigned>(serial.size()), version.c_str());
+
+    // Resolve the IPv4 address on the network thread, not on the UI thread.
+    struct addrinfo hints;
+    std::memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    struct addrinfo *result = nullptr;
+    int rc = getaddrinfo(host.c_str(), nullptr, &hints, &result);
+    if (rc != 0 || result == nullptr) {
+        log("Connection failed: cannot resolve IPv4 host '%s' (%s)", host.c_str(),
+            rc != 0 ? gai_strerror(rc) : "no result");
+        Event event;
+        event.type = Event::ConnectionFailed;
+        event.reason = -1;
+        event.text = "Cannot resolve host";
+        pushEvent(event);
+        running_.store(false);
+        return;
+    }
+    char ip[INET_ADDRSTRLEN];
+    ip[0] = 0;
+    inet_ntop(AF_INET, &reinterpret_cast<struct sockaddr_in *>(result->ai_addr)->sin_addr,
+              ip, sizeof(ip));
+    freeaddrinfo(result);
+    log("resolved %s -> %s", host.c_str(), ip);
+
+    SocketLayer::Instance()->SetDatagramPort(port);
+
+    RakClient client;
+    g_active = this;
+
+    auto on_rejected = [](RPCParameters *params) {
+        const unsigned char *data = params->input;
+        int bytes = static_cast<int>((params->numberOfBitsOfData + 7) / 8);
+        int reason = bytes >= 1 ? static_cast<int>(data[0]) : 0;
+        if (g_active) {
+            g_active->log("RX RPC %d ConnectionRejected bytes=%d reason=%d",
+                          kRpcConnectionRejected, bytes, reason);
+            g_active->log("Connection rejected reason=%d", reason);
+            Event event;
+            event.type = Event::ConnectionFailed;
+            event.reason = reason;
+            event.text = "Connection rejected";
+            g_active->connected_.store(false);
+            g_active->pushEvent(event);
+            g_active->stop_.store(true);
+        }
+    };
+    auto on_player_init = [](RPCParameters *params) {
+        int bytes = static_cast<int>((params->numberOfBitsOfData + 7) / 8);
+        if (g_active) {
+            g_active->log("RX RPC %d PlayerInit bytes=%d bits=%u", kRpcPlayerInit, bytes,
+                          params->numberOfBitsOfData);
+            g_active->log("Connection accepted: PlayerInit received");
+            g_active->playerInit_.store(true, std::memory_order_release);
+            Event event;
+            event.type = Event::PlayerInit;
+            g_active->pushEvent(event);
+        }
+    };
+    auto on_client_message = [](RPCParameters *params) {
+        const unsigned char *data = params->input;
+        int bytes = static_cast<int>((params->numberOfBitsOfData + 7) / 8);
+        if (bytes < 8) {
+            if (g_active)
+                g_active->log("RX RPC %d SendClientMessage bytes=%d (short)", kRpcClientMessage, bytes);
+            return;
+        }
+        std::uint32_t color = static_cast<std::uint32_t>(data[0]) |
+                              (static_cast<std::uint32_t>(data[1]) << 8) |
+                              (static_cast<std::uint32_t>(data[2]) << 16) |
+                              (static_cast<std::uint32_t>(data[3]) << 24);
+        std::uint32_t length = static_cast<std::uint32_t>(data[4]) |
+                               (static_cast<std::uint32_t>(data[5]) << 8) |
+                               (static_cast<std::uint32_t>(data[6]) << 16) |
+                               (static_cast<std::uint32_t>(data[7]) << 24);
+        if (length > static_cast<std::uint32_t>(bytes - 8))
+            length = static_cast<std::uint32_t>(bytes - 8);
+        std::string text = read_text(data, bytes, 8, static_cast<int>(length));
+        if (g_active) {
+            g_active->log("RX RPC %d SendClientMessage bytes=%d color=0x%08X text='%s'",
+                          kRpcClientMessage, bytes, color, text.c_str());
+            Event event;
+            event.type = Event::ServerChat;
+            event.color = color;
+            event.text = text;
+            g_active->pushEvent(event);
+        }
+    };
+    auto on_player_chat = [](RPCParameters *params) {
+        const unsigned char *data = params->input;
+        int bytes = static_cast<int>((params->numberOfBitsOfData + 7) / 8);
+        // PlayerChat: player id (u16), length (u8), text.
+        if (bytes < 3) {
+            if (g_active)
+                g_active->log("RX RPC %d PlayerChat bytes=%d (short)", kRpcPlayerChat, bytes);
+            return;
+        }
+        int length = data[2];
+        std::string text = read_text(data, bytes, 3, length);
+        if (g_active) {
+            g_active->log("RX RPC %d PlayerChat bytes=%d player=%u text='%s'", kRpcPlayerChat,
+                          bytes, static_cast<unsigned>(data[0] | (data[1] << 8)), text.c_str());
+            Event event;
+            event.type = Event::ServerChat;
+            event.color = 0xFFFFFFFFu;
+            event.text = text;
+            g_active->pushEvent(event);
+        }
+    };
+
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcConnectionRejected), on_rejected);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcPlayerInit), on_player_init);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcClientMessage), on_client_message);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcPlayerChat), on_player_chat);
+    client.SetPassword("");
+
+    bool initiated = client.Connect(ip, port, 0, 0, 2);
+    log("TX packet 11 ID_CONNECTION_REQUEST bytes=1 result=%s", initiated ? "ok" : "fail");
+    if (!initiated) {
+        log("Connection failed: Connect() rejected the request");
+        Event event;
+        event.type = Event::ConnectionFailed;
+        event.reason = -2;
+        event.text = "Connect failed";
+        pushEvent(event);
+        g_active = nullptr;
+        running_.store(false);
+        return;
+    }
+
+    const auto start = std::chrono::steady_clock::now();
+    bool sentJoin = false;
+    bool wasConnected = false;
+    bool finished = false;
+
+    while (!stop_.load(std::memory_order_acquire)) {
+        long elapsed = static_cast<long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start)
+                .count());
+        if (!wasConnected && elapsed > kConnectTimeoutMs) {
+            log("Connection failed: timeout after %d ms", kConnectTimeoutMs);
+            Event event;
+            event.type = Event::ConnectionFailed;
+            event.reason = -3;
+            event.text = "Connection timed out";
+            pushEvent(event);
+            finished = true;
+            break;
+        }
+
+        // Send queued chat messages on this thread (RakClient is not thread-safe).
+        std::deque<std::string> chat;
+        {
+            std::lock_guard<std::mutex> lock(sendMutex_);
+            chat.swap(outgoingChat_);
+        }
+        for (const std::string &text : chat) {
+            if (wasConnected) {
+                std::string clipped = text.substr(0, 255);
+                RakNet::BitStream out;
+                out.Write(static_cast<unsigned char>(clipped.size()));
+                out.Write(clipped.data(), static_cast<int>(clipped.size()));
+                int rpc = kRpcPlayerChat;
+                bool ok = client.RPC(&rpc, &out, HIGH_PRIORITY, RELIABLE, 0, false);
+                int outBytes = static_cast<int>(out.GetNumberOfBytesUsed());
+                log("TX RPC %d PlayerRequestChatMessage bytes=%d text='%s' result=%s",
+                    kRpcPlayerChat, outBytes, clipped.c_str(), ok ? "ok" : "fail");
+                if (ok)
+                    chatSent_.fetch_add(1, std::memory_order_release);
+            }
+        }
+
+        Packet *packet = client.Receive();
+        while (packet != nullptr) {
+            unsigned int bytes = packet->length;
+            unsigned char id = bytes > 0 ? packet->data[0] : 0;
+            log("RX packet %u bytes=%u", id, bytes);
+
+            if (id == ID_AUTH_KEY) {
+                if (bytes >= 2) {
+                    unsigned int length = packet->data[1];
+                    if (2 + length > bytes)
+                        length = bytes - 2;
+                    std::string challenge =
+                        read_text(packet->data, static_cast<int>(bytes), 2, static_cast<int>(length));
+                    while (!challenge.empty() && challenge.back() == '\0')
+                        challenge.pop_back();
+                    std::string response = auth_response(challenge);
+                    RakNet::BitStream out;
+                    out.Write(static_cast<unsigned char>(ID_AUTH_KEY));
+                    out.Write(static_cast<unsigned char>(response.size()));
+                    out.Write(response.data(), static_cast<int>(response.size()));
+                    int outBytes = static_cast<int>(out.GetNumberOfBytesUsed());
+                    bool ok = client.Send(&out, SYSTEM_PRIORITY, RELIABLE, 0);
+                    log("TX packet 12 ID_AUTH_KEY bytes=%d result=%s", outBytes,
+                        ok ? "ok" : "fail");
+                }
+            } else if (id == ID_CONNECTION_REQUEST_ACCEPTED) {
+                if (!sentJoin && bytes >= 1 + 4 + 2 + 2 + 4) {
+                    RakNet::BitStream in(const_cast<unsigned char *>(packet->data),
+                                         static_cast<int>(bytes), false);
+                    unsigned char packetId = 0;
+                    unsigned int address = 0;
+                    unsigned short serverPort = 0, player = 0;
+                    unsigned int challenge = 0;
+                    in.Read(packetId);
+                    in.Read(address);
+                    in.Read(serverPort);
+                    in.Read(player);
+                    in.Read(challenge);
+                    challenge ^= kProtocolVersion;
+
+                    RakNet::BitStream out;
+                    out.Write(static_cast<unsigned int>(kProtocolVersion));
+                    out.Write(static_cast<unsigned char>(1));
+                    out.Write(static_cast<unsigned char>(nickname.size()));
+                    out.Write(nickname.data(), static_cast<int>(nickname.size()));
+                    out.Write(challenge);
+                    out.Write(static_cast<unsigned char>(serial.size()));
+                    out.Write(serial.data(), static_cast<int>(serial.size()));
+                    out.Write(static_cast<unsigned char>(version.size()));
+                    out.Write(version.data(), static_cast<int>(version.size()));
+                    out.Write(challenge);
+                    int rpc = kRpcJoin;
+                    int outBytes = static_cast<int>(out.GetNumberOfBytesUsed());
+                    bool ok = client.RPC(&rpc, &out, HIGH_PRIORITY, RELIABLE, 0, false);
+                    log("TX RPC %d PlayerConnect bytes=%d nickname='%s' version='%s' result=%s",
+                        kRpcJoin, outBytes, nickname.c_str(), version.c_str(), ok ? "ok" : "fail");
+                    sentJoin = true;
+                    wasConnected = true;
+                    connected_.store(true, std::memory_order_release);
+                    log("Connection accepted by server %s:%u nickname='%s' server version='%s'",
+                        ip, static_cast<unsigned>(serverPort), nickname.c_str(), version.c_str());
+                    Event event;
+                    event.type = Event::Connected;
+                    event.text = nickname;
+                    pushEvent(event);
+                }
+            } else if (id == ID_CONNECTION_ATTEMPT_FAILED ||
+                       id == ID_NO_FREE_INCOMING_CONNECTIONS ||
+                       id == ID_CONNECTION_BANNED || id == ID_INVALID_PASSWORD ||
+                       id == ID_MODIFIED_PACKET) {
+                const char *reason =
+                    id == ID_CONNECTION_ATTEMPT_FAILED ? "CONNECTION_ATTEMPT_FAILED" :
+                    id == ID_NO_FREE_INCOMING_CONNECTIONS ? "NO_FREE_INCOMING_CONNECTIONS" :
+                    id == ID_CONNECTION_BANNED ? "CONNECTION_BANNED" :
+                    id == ID_INVALID_PASSWORD ? "INVALID_PASSWORD" : "MODIFIED_PACKET";
+                log("Connection rejected: %s (packet %u)", reason, id);
+                Event event;
+                event.type = Event::ConnectionFailed;
+                event.reason = static_cast<int>(id);
+                event.text = reason;
+                connected_.store(false);
+                pushEvent(event);
+                finished = true;
+            } else if (id == ID_DISCONNECTION_NOTIFICATION || id == ID_CONNECTION_LOST) {
+                log("Disconnected by server (packet %u %s)", id,
+                    id == ID_DISCONNECTION_NOTIFICATION ? "DISCONNECTION_NOTIFICATION"
+                                                        : "CONNECTION_LOST");
+                Event event;
+                event.type = Event::Disconnected;
+                event.reason = static_cast<int>(id);
+                event.text = id == ID_DISCONNECTION_NOTIFICATION ? "Disconnected by server"
+                                                                 : "Connection lost";
+                connected_.store(false);
+                pushEvent(event);
+                finished = true;
+            }
+
+            client.DeallocatePacket(packet);
+            if (finished)
+                break;
+            packet = client.Receive();
+        }
+        if (finished)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(kPollSleepMs));
+    }
+
+    client.Disconnect(0, 0);
+    g_active = nullptr;
+    if (wasConnected && !finished) {
+        Event event;
+        event.type = Event::Disconnected;
+        event.text = "Disconnected";
+        pushEvent(event);
+    }
+    connected_.store(false);
+    running_.store(false);
+}

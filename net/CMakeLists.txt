@@ -59,12 +59,30 @@ target_compile_definitions(samp_raknet_client PUBLIC SAMP_RAKNET_CLIENT SAMP_RAK
 target_compile_options(samp_raknet_client PRIVATE
     -include ${CMAKE_CURRENT_SOURCE_DIR}/compat/net_compat.h
     -Wno-write-strings -Wno-narrowing -Wno-cast-qual -Wno-unused-value
-    -Wno-format -Wno-deprecated-declarations -Wno-register -fpermissive
+    -Wno-format -Wno-deprecated-declarations -Wno-register
 )
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
+    target_compile_options(samp_raknet_client PRIVATE -fpermissive)
+endif()
 # RakNet 3.x predates C++17; keep its dialect at C++17.
 set_target_properties(samp_raknet_client PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
 add_library(samp_net INTERFACE)
 target_link_libraries(samp_net INTERFACE samp_proto samp_raknet_client)
 
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../tools/nettest ${CMAKE_CURRENT_BINARY_DIR}/nettest)
+# App-layer network wrapper: one SampNetwork class for Android and headless Linux.
+add_library(samp_network STATIC app/SampNetwork.cpp)
+target_include_directories(samp_network PUBLIC app)
+target_link_libraries(samp_network PUBLIC samp_net)
+target_compile_options(samp_network PRIVATE
+    -include ${CMAKE_CURRENT_SOURCE_DIR}/compat/net_compat.h
+    -Wno-write-strings
+)
+
+if(NOT ANDROID)
+    option(SAMP_NET_BUILD_TOOLS "Build the headless Linux network tools" ON)
+    if(SAMP_NET_BUILD_TOOLS)
+        add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../tools/nettest ${CMAKE_CURRENT_BINARY_DIR}/nettest)
+        add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../tools/sampjoin ${CMAKE_CURRENT_BINARY_DIR}/sampjoin)
+    endif()
+endif()

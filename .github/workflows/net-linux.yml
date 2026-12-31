@@ -6,6 +6,7 @@ on:
     paths:
       - 'net/**'
       - 'tools/nettest/**'
+      - 'tools/sampjoin/**'
       - '.github/workflows/net-linux.yml'
 
 permissions:
@@ -20,11 +21,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build nettest
+      - name: Build nettest and sampjoin
         run: |
           cmake -S net -B build-net -DCMAKE_BUILD_TYPE=Release
           cmake --build build-net -j"$(nproc)"
-          file build-net/nettest/nettest
+          file build-net/nettest/nettest build-net/sampjoin/sampjoin
 
       - name: Fetch open.mp server
         run: |
@@ -81,6 +82,17 @@ jobs:
           cp /tmp/omp/server.log server.log 2>/dev/null || true
           cat server.log 2>/dev/null || true
 
+      - name: Run sampjoin
+        id: sampjoin
+        run: |
+          set +e
+          ./build-net/sampjoin/sampjoin 127.0.0.1:7777 sampjoin > sampjoin.log 2>&1
+          rc=$?
+          set -e
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo "=== sampjoin.log ==="
+          cat sampjoin.log
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -88,6 +100,7 @@ jobs:
           name: nettest-log
           path: |
             nettest.log
+            sampjoin.log
             server.log
           if-no-files-found: warn
 
@@ -96,3 +109,10 @@ jobs:
           echo "nettest exit code: ${{ steps.nettest.outputs.exit_code }}"
           grep -q "RESULT: CONNECTED" nettest.log
           test "${{ steps.nettest.outputs.exit_code }}" = "0"
+
+      - name: Require sampjoin success
+        run: |
+          echo "sampjoin exit code: ${{ steps.sampjoin.outputs.exit_code }}"
+          grep -q "PlayerInit event" sampjoin.log
+          grep -q "RESULT: OK" sampjoin.log
+          test "${{ steps.sampjoin.outputs.exit_code }}" = "0"

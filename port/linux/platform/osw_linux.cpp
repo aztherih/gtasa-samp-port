@@ -1604,6 +1604,9 @@ extern "C" void PortCheatRunBegin(void);  // platform/cheat_tools.cpp
 extern "C" void PortCheatRunEnd(void);  // platform/cheat_tools.cpp
 extern "C" void PortCheatResetForRestart(void);  // platform/cheat_tools.cpp
 extern "C" void PortCheatAfterLoad(void);  // platform/cheat_tools.cpp
+#if defined(__ANDROID__)
+extern "C" void PortSampTick(void);  // platform/samp_client.cpp
+#endif
 
 // Creates the cheat run at gtasa_main's entry and frees it on every return path.
 struct CheatRunScope
@@ -1620,6 +1623,9 @@ void MessageLoop()
         HandleEvent(event);
 
     PortCheatTick();
+#if defined(__ANDROID__)
+    PortSampTick();
+#endif
 
     // what DirectShow's threads do while a movie plays, and their message to the notify window: MainWndProc's
     // WM_USER + 13

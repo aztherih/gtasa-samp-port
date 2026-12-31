@@ -162,6 +162,10 @@ public class GateActivity extends Activity {
     private ChecklistRow checkStorage;
     private ChecklistRow checkUnmodded;
     private ValueRow resolutionRow;
+    private LauncherEditText sampHostInput;
+    private LauncherEditText sampPortInput;
+    private LauncherEditText sampNickInput;
+    private TextView sampStatusLine;
 
     private int currentUiState = LauncherSceneView.STATE_NOT_FOUND;
     private boolean searching;
@@ -258,6 +262,7 @@ public class GateActivity extends Activity {
         if (sceneView != null)
             sceneView.invalidate();
         updateStatus();
+        updateSampStatus();
     }
 
     @Override
@@ -823,6 +828,10 @@ public class GateActivity extends Activity {
         folderChip = null;
         statusLine = null;
         playButton = null;
+        sampHostInput = null;
+        sampPortInput = null;
+        sampNickInput = null;
+        sampStatusLine = null;
     }
 
     private FrameLayout.LayoutParams fill() {
@@ -1236,7 +1245,59 @@ public class GateActivity extends Activity {
     // ---- tab: COMMUNITY --------------------------------------------------
 
     private void buildCommunityLeft(LinearLayout content) {
-        addSectionHeader(content, "COMMUNITY", 0, 8, Ui.ACCENT_HEADER);
+        addSectionHeader(content, "SA-MP SERVER", 0, 8, Ui.ACCENT_HEADER);
+
+        sampHostInput = new LauncherEditText(this);
+        sampHostInput.setTag("samp_host");
+        sampHostInput.setHint("Server IP or host");
+        sampHostInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        sampHostInput.setText(prefs.getString(LauncherSettings.KEY_SAMP_HOST, ""));
+        LinearLayout.LayoutParams hostLp = matchWrap();
+        hostLp.bottomMargin = Ui.dpi(8f);
+        content.addView(sampHostInput, hostLp);
+
+        sampPortInput = new LauncherEditText(this);
+        sampPortInput.setTag("samp_port");
+        sampPortInput.setHint("Port (7777)");
+        sampPortInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        sampPortInput.setText(String.valueOf(prefs.getInt(LauncherSettings.KEY_SAMP_PORT,
+                LauncherSettings.DEFAULT_SAMP_PORT)));
+        LinearLayout.LayoutParams portLp = matchWrap();
+        portLp.bottomMargin = Ui.dpi(8f);
+        content.addView(sampPortInput, portLp);
+
+        sampNickInput = new LauncherEditText(this);
+        sampNickInput.setTag("samp_nick");
+        sampNickInput.setHint("Nickname");
+        sampNickInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+        sampNickInput.setText(prefs.getString(LauncherSettings.KEY_SAMP_NICK, "Player"));
+        LinearLayout.LayoutParams nickLp = matchWrap();
+        nickLp.bottomMargin = Ui.dpi(10f);
+        content.addView(sampNickInput, nickLp);
+
+        LauncherButton connectButton = new LauncherButton(this);
+        connectButton.setTag("samp_connect");
+        connectButton.setStyle(LauncherButton.STYLE_PRIMARY);
+        connectButton.setLabel("Connect");
+        connectButton.setOnClickListener(v -> connectSamp());
+        content.addView(connectButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(48f)));
+
+        sampStatusLine = new TextView(this);
+        sampStatusLine.setTag("samp_status");
+        sampStatusLine.setTypeface(Ui.SANS_REGULAR);
+        sampStatusLine.setTextSize(TypedValue.COMPLEX_UNIT_PX, Ui.sp(12.5f));
+        sampStatusLine.setIncludeFontPadding(false);
+        sampStatusLine.setLineSpacing(Ui.dp(2f), 1.18f);
+        sampStatusLine.setTextColor(Ui.TEXT_SECONDARY);
+        LinearLayout.LayoutParams statusLp = matchWrap();
+        statusLp.topMargin = Ui.dpi(8f);
+        statusLp.bottomMargin = Ui.dpi(6f);
+        content.addView(sampStatusLine, statusLp);
+        showSampStatus(prefs.getString(LauncherSettings.KEY_SAMP_STATUS, "Not connected"));
+
+        addSectionHeader(content, "COMMUNITY", 22, 8, Ui.ACCENT_HEADER);
         CommunityServerView mainServer = new CommunityServerView(this,
                 R.drawable.discord_parethy, "OFFICIAL DISCORD", "Parethy",
                 "Updates, new builds and support", "Join server", Ui.DISCORD_ACCENT, false);
@@ -1292,6 +1353,64 @@ public class GateActivity extends Activity {
                 Math.max(1, Ui.dpi(1f)), Ui.dpi(13f));
         lp.gravity = Gravity.CENTER_HORIZONTAL;
         content.addView(line, lp);
+    }
+
+    private void showSampStatus(String text) {
+        if (sampStatusLine == null)
+            return;
+        sampStatusLine.setText(text);
+        sampStatusLine.setContentDescription(text);
+        boolean error = text.startsWith("Connection failed") || text.startsWith("Enter ")
+                || text.startsWith("Port ") || text.startsWith("Nickname ");
+        sampStatusLine.setTextColor(error ? Ui.STATUS_ERROR : Ui.TEXT_SECONDARY);
+    }
+
+    private void updateSampStatus() {
+        if (prefs == null)
+            return;
+        showSampStatus(prefs.getString(LauncherSettings.KEY_SAMP_STATUS, "Not connected"));
+    }
+
+    private void connectSamp() {
+        String host = sampHostInput != null ? sampHostInput.getText().toString().trim() : "";
+        String portText = sampPortInput != null ? sampPortInput.getText().toString().trim() : "";
+        String nick = sampNickInput != null ? sampNickInput.getText().toString().trim() : "";
+        int port = LauncherSettings.DEFAULT_SAMP_PORT;
+        if (!portText.isEmpty()) {
+            try {
+                port = Integer.parseInt(portText);
+            } catch (NumberFormatException e) {
+                port = -1;
+            }
+        }
+        if (host.isEmpty()) {
+            showSampStatus("Enter the server IP or host");
+            return;
+        }
+        if (port <= 0 || port > 65535) {
+            showSampStatus("Port must be 1 to 65535");
+            return;
+        }
+        if (nick.isEmpty()) {
+            showSampStatus("Nickname is empty");
+            return;
+        }
+        if (nick.length() > 24)
+            nick = nick.substring(0, 24);
+        String status = "Connecting to " + host + ":" + port;
+        prefs.edit()
+                .putString(LauncherSettings.KEY_SAMP_HOST, host)
+                .putInt(LauncherSettings.KEY_SAMP_PORT, port)
+                .putString(LauncherSettings.KEY_SAMP_NICK, nick)
+                .putString(LauncherSettings.KEY_SAMP_STATUS, status)
+                .apply();
+        showSampStatus(status);
+        startGame();
+        if (!launching) {
+            String message = "Not started: check the game folder and storage access first";
+            prefs.edit().putString(LauncherSettings.KEY_SAMP_STATUS, message).apply();
+            showSampStatus(message);
+        }
     }
 
     private void buildCommunityRight(LinearLayout content) {

@@ -32,8 +32,12 @@ import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
+
+import java.util.ArrayList;
 import android.widget.Toast;
 
+import com.alyn.sampport.ui.LauncherButton;
+import com.alyn.sampport.ui.LauncherEditText;
 import com.alyn.sampport.ui.Ui;
 
 import org.libsdl.app.SDLActivity;
@@ -57,6 +61,20 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
     private TextView fpsView;
     private CheatMenu cheatMenu;
     private boolean cheatsEnabled;
+    private LinearLayout sampPanel;
+    private TextView sampStatusView;
+    private TextView sampChatView;
+    private LauncherEditText sampChatInput;
+    private final ArrayList<String> sampChatHistory = new ArrayList<>();
+    private String sampStatusText = "";
+    private final Handler sampHandler = new Handler(Looper.getMainLooper());
+    private final Runnable sampPollTick = new Runnable() {
+        @Override
+        public void run() {
+            pollSampNetwork();
+            sampHandler.postDelayed(this, 100L);
+        }
+    };
     private ScreenRecorder recorder;
     private TextView recorderView;
     private boolean recordPermissionRequested;
@@ -205,6 +223,126 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
         }
         if (mLayout != null && cheatsEnabled)
             cheatMenu = new CheatMenu(this, (RelativeLayout) mLayout, fpsView != null);
+
+        String sampHost = prefs.getString(LauncherSettings.KEY_SAMP_HOST, "");
+        int sampPort = prefs.getInt(LauncherSettings.KEY_SAMP_PORT,
+                LauncherSettings.DEFAULT_SAMP_PORT);
+        String sampNick = prefs.getString(LauncherSettings.KEY_SAMP_NICK, "Player");
+        buildSampOverlay(sampHost != null && !sampHost.trim().isEmpty());
+        if (sampHost != null && !sampHost.trim().isEmpty())
+            nativeSampConnect(sampHost.trim(), sampPort, sampNick);
+        sampHandler.post(sampPollTick);
+    }
+
+    /** Compact SA-MP chat panel over the game view, in the launcher's dark style. */
+    private void buildSampOverlay(boolean visible) {
+        if (mLayout == null)
+            return;
+        float density = getResources().getDisplayMetrics().density;
+        sampPanel = new LinearLayout(this);
+        sampPanel.setOrientation(LinearLayout.VERTICAL);
+        sampPanel.setClickable(true);
+        sampPanel.setBackground(Ui.rounded(0xCC1A1A1A, 0x993B3B3B, 10f, 1f));
+        sampPanel.setPadding(dp(8f), dp(6f), dp(8f), dp(7f));
+        sampPanel.setVisibility(visible ? View.VISIBLE : View.GONE);
+
+        sampStatusView = new TextView(this);
+        sampStatusView.setTextColor(Ui.TEXT_SECONDARY);
+        sampStatusView.setTextSize(TypedValue.COMPLEX_UNIT_PX, Ui.sp(10.5f));
+        sampStatusView.setTypeface(Ui.SANS_MEDIUM, Typeface.NORMAL);
+        sampStatusView.setIncludeFontPadding(false);
+        sampStatusView.setText("SA-MP");
+        sampPanel.addView(sampStatusView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        sampChatView = new TextView(this);
+        sampChatView.setTextColor(Ui.TEXT_PRIMARY);
+        sampChatView.setTextSize(TypedValue.COMPLEX_UNIT_PX, Ui.sp(11.5f));
+        sampChatView.setTypeface(Ui.SANS_REGULAR);
+        sampChatView.setIncludeFontPadding(false);
+        sampChatView.setLineSpacing(Ui.dp(2f), 1.1f);
+        sampChatView.setMaxLines(5);
+        sampChatView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams chatLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chatLp.topMargin = dp(3f);
+        sampPanel.addView(sampChatView, chatLp);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(4f);
+        sampPanel.addView(row, rowLp);
+
+        sampChatInput = new LauncherEditText(this);
+        sampChatInput.setHint("Chat message");
+        sampChatInput.setTextSize(TypedValue.COMPLEX_UNIT_PX, Ui.sp(12f));
+        sampChatInput.setMinimumHeight(dp(38f));
+        sampChatInput.setPadding(dp(10f), dp(6f), dp(10f), dp(6f));
+        sampChatInput.setBackground(Ui.rounded(Ui.INPUT_SURFACE, Ui.BORDER_SUBTLE, 10f, 1f));
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+                0, dp(40f), 1f);
+        row.addView(sampChatInput, inputLp);
+
+        LauncherButton send = new LauncherButton(this);
+        send.setStyle(LauncherButton.STYLE_SECONDARY);
+        send.setLabel("Send");
+        send.setOnClickListener(v -> sendSampChat());
+        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40f));
+        sendLp.leftMargin = dp(6f);
+        row.addView(send, sendLp);
+
+        RelativeLayout.LayoutParams panelLp = new RelativeLayout.LayoutParams(
+                Math.min(dp(310f), Math.round(getResources().getDisplayMetrics().widthPixels * 0.40f)),
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        panelLp.addRule(RelativeLayout.ALIGN_PARENT_START);
+        panelLp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+        panelLp.leftMargin = (int) (8 * density);
+        panelLp.topMargin = (int) (38 * density);
+        mLayout.addView(sampPanel, panelLp);
+    }
+
+    private void sendSampChat() {
+        if (sampChatInput == null)
+            return;
+        String text = sampChatInput.getText().toString().trim();
+        if (text.isEmpty())
+            return;
+        nativeSampSendChat(text);
+        sampChatInput.setText("");
+    }
+
+    private void pollSampNetwork() {
+        String status = nativeSampStatus();
+        if (status != null && !status.equals(sampStatusText)) {
+            sampStatusText = status;
+            if (sampStatusView != null)
+                sampStatusView.setText(status);
+            getSharedPreferences(LauncherSettings.PREFS, MODE_PRIVATE).edit()
+                    .putString(LauncherSettings.KEY_SAMP_STATUS, status).apply();
+        }
+        String line;
+        boolean changed = false;
+        int taken = 0;
+        while (taken < 8 && (line = nativeSampTakeChat()) != null) {
+            taken++;
+            sampChatHistory.add(line);
+            while (sampChatHistory.size() > 5)
+                sampChatHistory.remove(0);
+            changed = true;
+        }
+        if (changed && sampChatView != null) {
+            StringBuilder text = new StringBuilder();
+            for (int i = 0; i < sampChatHistory.size(); i++) {
+                if (i > 0)
+                    text.append('\n');
+                text.append(sampChatHistory.get(i));
+            }
+            sampChatView.setText(text.toString());
+        }
     }
 
     @Override
@@ -399,6 +537,8 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
 
     @Override
     protected void onDestroy() {
+        sampHandler.removeCallbacks(sampPollTick);
+        nativeSampDisconnect();
         stopGyro();
         if (recorder != null)
             recorder.stopForPause();
@@ -723,6 +863,16 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
     static native void nativeSetCheatsEnabled(boolean enabled);
 
     static native void nativeCheatCommand(int command, int arg);
+
+    private static native void nativeSampConnect(String host, int port, String nickname);
+
+    private static native void nativeSampDisconnect();
+
+    private static native void nativeSampSendChat(String text);
+
+    private static native String nativeSampStatus();
+
+    private static native String nativeSampTakeChat();
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
