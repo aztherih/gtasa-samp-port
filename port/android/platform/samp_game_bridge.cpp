@@ -91,8 +91,8 @@ extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info)
     ped->SetOrientation(0.0f, 0.0f, heading);
     ped->SetHeading(heading);
     ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
-    ped->SetHealth(100.0f);
-    ped->SetArmour(0.0f);
+    ped->m_nHealth = 100.0f;
+    ped->m_nArmour = 0.0f;
     ped->CheatWantedLevel(0);
     ped->SetInitialState(false);
 
