@@ -1,0 +1,92 @@
+name: Linux Net Handshake Test
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'net/**'
+      - 'tools/nettest/**'
+      - '.github/workflows/net-linux.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  nettest:
+    name: Headless SA-MP handshake on 64-bit Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build nettest
+        run: |
+          cmake -S net -B build-net -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-net -j"$(nproc)"
+          file build-net/nettest/nettest
+
+      - name: Fetch open.mp server
+        run: |
+          curl -fsSL -o /tmp/omp.tar.gz \
+            https://github.com/openmultiplayer/open.mp/releases/download/v1.6.7.3218/open.mp-linux-x86.tar.gz
+          mkdir -p /tmp/omp
+          tar -xzf /tmp/omp.tar.gz -C /tmp/omp
+          test -x /tmp/omp/Server/omp-server
+
+      - name: Start open.mp server
+        working-directory: /tmp/omp/Server
+        run: |
+          python3 - <<'PY'
+          import json
+          cfg = json.load(open('config.json'))
+          cfg['name'] = 'net test server'
+          cfg['announce'] = False
+          cfg['password'] = ''
+          cfg['network']['port'] = 7777
+          cfg['network']['use_omp_encryption'] = False
+          cfg['network']['allow_037_clients'] = True
+          cfg['artwork']['enable'] = False
+          cfg['pawn']['main_scripts'] = ['gungame 1']
+          json.dump(cfg, open('config.json', 'w'), indent=4)
+          PY
+          nohup ./omp-server > /tmp/omp/server.log 2>&1 &
+          echo $! > /tmp/omp/server.pid
+          for i in $(seq 1 40); do
+            if grep -qiE "Server started|listening|loaded|Running" /tmp/omp/server.log 2>/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+          cat /tmp/omp/server.log
+          kill -0 "$(cat /tmp/omp/server.pid)"
+
+      - name: Run nettest
+        id: nettest
+        run: |
+          set +e
+          ./build-net/nettest/nettest 127.0.0.1:7777 nettest > nettest.log 2>&1
+          rc=$?
+          set -e
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo "=== nettest.log ==="
+          cat nettest.log
+          echo "=== server.log ==="
+          cp /tmp/omp/server.log server.log 2>/dev/null || true
+          cat server.log 2>/dev/null || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nettest-log
+          path: |
+            nettest.log
+            server.log
+          if-no-files-found: warn
+
+      - name: Require connected state
+        run: |
+          echo "nettest exit code: ${{ steps.nettest.outputs.exit_code }}"
+          grep -q "RESULT: CONNECTED" nettest.log
+          test "${{ steps.nettest.outputs.exit_code }}" = "0"
