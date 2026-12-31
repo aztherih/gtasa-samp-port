@@ -224,7 +224,7 @@ extern "C" int PortSampGameReadLocalSync(PortSampLocalSync *out)
     out->vy = speed.y;
     out->vz = speed.z;
     float health = ped->GetHealth();
-    float armour = ped->GetArmour();
+    float armour = ped->m_nArmour;
     out->health = (int)(health < 0.0f ? 0.0f : (health > 100.0f ? 100.0f : health));
     out->armour = (int)(armour < 0.0f ? 0.0f : (armour > 100.0f ? 100.0f : armour));
     int weapon = (int)ped->GetWeapon()->GetWeaponType();
