@@ -76,7 +76,8 @@ target_include_directories(samp_network PUBLIC app)
 target_link_libraries(samp_network PUBLIC samp_net)
 target_compile_options(samp_network PRIVATE
     -include ${CMAKE_CURRENT_SOURCE_DIR}/compat/net_compat.h
-    -Wno-write-strings
+    -Wno-write-strings -Wno-narrowing -Wno-cast-qual -Wno-unused-value
+    -Wno-format -Wno-deprecated-declarations -Wno-register
 )
 
 if(NOT ANDROID)
