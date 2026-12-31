@@ -11,6 +11,9 @@ deps
 /data/
 /lib/
 
+# SA-MP 0.3.DL-R1 data files, fetched by scripts/fetch_samp_assets.sh, never commit
+assets/samp/
+
 # build outputs
 build/
 __pycache__/

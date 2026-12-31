@@ -1,0 +1,51 @@
+name: Fetch SA-MP 0.3.DL Assets
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/fetch_samp_assets.sh'
+      - '.github/workflows/samp-assets.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  assets:
+    name: Fetch and verify SA-MP 0.3.DL-R1 data files
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install 7z
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full
+
+      - name: Fetch and verify SA-MP assets
+        id: fetch
+        run: |
+          set -o pipefail
+          bash scripts/fetch_samp_assets.sh 2>&1 | tee fetch-samp-assets.log
+
+      - name: List and zip assets
+        run: |
+          set -euo pipefail
+          find assets/samp -type f -printf '%P %s\n' | sort > samp-assets-files.txt
+          echo "=== file list ==="
+          cat samp-assets-files.txt
+          # Zip only the collected SA-MP files; never commit them.
+          (cd assets && zip -r -q ../samp-assets.zip samp)
+          ls -l samp-assets.zip
+
+      - name: Upload samp-assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: samp-assets
+          path: |
+            samp-assets.zip
+            samp-assets-files.txt
+            fetch-samp-assets.log
+          if-no-files-found: error
