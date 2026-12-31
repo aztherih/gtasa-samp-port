@@ -8,6 +8,8 @@
 #include "samp_spawn_info.h"
 
 #include "Core/debug_trace.h"
+#include "Clothes/clothes.h"
+#include "Core/Game.h"
 #include "Core/World.h"
 #include "Core/player.h"
 #include "Core/Pad.h"
@@ -82,6 +84,29 @@ extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info)
         CStreaming::LoadAllRequestedModels(true);
     }
 
+    if (model == 0) {
+        // SA-MP: skin 0 is CJ. Without single-player's main.scm the clothes model is
+        // never built and the raw "player" model is only a placeholder. Build CJ with
+        // the default clothes, as the single-player new game does.
+        static bool s_cjModelBuilt = false;
+        if (!s_cjModelBuilt) {
+            if (ped->GetModelIndex() != 0)
+                ped->SetModelIndex(0);
+            CPedClothesDesc *clothes = ped->GetPlayerData()->m_pClothes;
+            clothes->SetTextureAndModel("vest", "vest", CLOTHES_TEX_SHIRT);
+            clothes->SetTextureAndModel("goatee", "head", CLOTHES_TEX_HEAD);
+            clothes->SetTextureAndModel("jeansdenim", "jeans", CLOTHES_TEX_TROUSERS);
+            clothes->SetTextureAndModel("sneakerbincblk", "sneaker", CLOTHES_TEX_SHOES);
+            GTASA_TRACE("samp", "CClothes::RebuildPlayer(0) start");
+            CClothes::RebuildPlayer(ped, false);
+            GTASA_TRACE("samp", "CClothes::RebuildPlayer(0) done");
+            ped = FindPlayerPed();
+            if (!ped)
+                return 0;
+            s_cjModelBuilt = true;
+        }
+    }
+
     GTASA_TRACEF("samp", "SetModelIndex(%d) start", model);
     ped->SetModelIndex(model);
     GTASA_TRACEF("samp", "SetModelIndex(%d) done", model);
@@ -124,4 +149,14 @@ extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info)
             model, info->team, info->x, info->y, info->z, info->rotation);
     GTASA_TRACEF("samp", "spawn completed: model=%d pos=%.1f %.1f %.1f", model, info->x, info->y, info->z);
     return 1;
+}
+
+extern "C" void PortSampGameSetWantedLevel(int level)
+{
+    if (level < 0)
+        level = 0;
+    if (level > 6)
+        level = 6;
+    CGame::SetWantedLevel(static_cast<uint8>(level));
+    GTASA_TRACEF("samp", "wanted level -> %d", level);
 }

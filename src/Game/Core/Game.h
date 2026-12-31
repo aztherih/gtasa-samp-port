@@ -80,6 +80,12 @@ public:
     static void InitialiseWhenRestarting();
     static void DrasticTidyUpMemory(bool bWait);
     static bool Shutdown();
+#if defined(GTA_PORT)
+    // SA-MP: the wanted level the server set (RPC 133). It only drives the HUD stars;
+    // the single-player wanted system stays clean, as in the SA-MP client.
+    static uint8 ms_nSampWantedLevel;
+    static void SetWantedLevel(uint8 level);
+#endif
 };
 
 // Game.cpp's (C linkage, as Game.cpp defines it): the txd slot of the game's own textures

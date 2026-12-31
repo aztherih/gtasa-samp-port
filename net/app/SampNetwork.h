@@ -45,12 +45,14 @@ public:
             PlayerInit,
             ConnectionFailed,
             Spawn,
+            SetPlayerWantedLevel,
         };
 
         Type type = Disconnected;
         std::uint32_t color = 0;
         std::string text;
         int reason = 0;
+        int value = 0;
         SpawnInfo spawn;
     };
 

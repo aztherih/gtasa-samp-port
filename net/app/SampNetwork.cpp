@@ -44,6 +44,7 @@ constexpr int kRpcPlayerChat = 101;
 constexpr int kRpcRequestClass = 128;
 constexpr int kRpcRequestSpawn = 129;
 constexpr int kRpcPlayerSpawn = 52;
+constexpr int kRpcSetPlayerWantedLevel = 133;
 constexpr int kPollSleepMs = 5;
 constexpr int kConnectTimeoutMs = 20000;
 
@@ -487,12 +488,29 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
         }
     };
 
+    auto on_set_player_wanted_level = [](RPCParameters *params) {
+        const unsigned char *data = params->input;
+        int bytes = static_cast<int>((params->numberOfBitsOfData + 7) / 8);
+        if (bytes < 1)
+            return;
+        int level = static_cast<int>(data[0]);
+        if (g_active) {
+            g_active->log("RX RPC %d SetPlayerWantedLevel bytes=%d level=%d",
+                          kRpcSetPlayerWantedLevel, bytes, level);
+            Event event;
+            event.type = Event::SetPlayerWantedLevel;
+            event.value = level;
+            g_active->pushEvent(event);
+        }
+    };
+
     client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcConnectionRejected), on_rejected);
     client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcPlayerInit), on_player_init);
     client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcClientMessage), on_client_message);
     client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcPlayerChat), on_player_chat);
     client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcRequestClass), on_request_class);
     client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcRequestSpawn), on_request_spawn);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcSetPlayerWantedLevel), on_set_player_wanted_level);
     client.SetPassword("");
 
     bool initiated = client.Connect(ip, port, 0, 0, 2);

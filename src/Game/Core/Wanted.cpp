@@ -4,6 +4,9 @@
 #include "Placeable.h"
 #include <stdio.h>
 #include <float.h>
+#if defined(GTA_PORT)
+#include <stdlib.h>
+#endif
 #include "Game.h"
 #include "Pools.h"
 #include "Stats.h"
@@ -764,6 +767,12 @@ void CWanted::RegisterCrime_Immediately(eCrimeType CrimeType, const CVector &Pos
 
 void CWanted::SetWantedLevel(Int32 NewLev)
 {
+#if defined(GTA_PORT)
+    // SA-MP: no single-player wanted level and no police pursuit. The HUD stars come
+    // from the server through CGame::SetWantedLevel.
+    if (getenv("GTASA_SAMP"))
+        return;
+#endif
     if (CCheat::IsCheatActive(CCheat::NOTWANTED_CHEAT))
         return;
 

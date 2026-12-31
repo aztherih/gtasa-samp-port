@@ -1,4 +1,7 @@
 #include "gamelogic.h"
+#if defined(GTA_PORT)
+#include <stdlib.h>
+#endif
 // Camera.h and Pad.h first: the original's copies of this file's header inlines start with Placeable.h's
 // CSimpleTransform::GetHeading (4410b0), the precompiled CClock::GetGameClockMinutes (4410c0), Camera.h's
 // ResetCamShakeForce (4410d0) and Pad.h's (4410e0-441110), ahead of WeaponInfo.h's, PedType.h's, Weapon.h's and
@@ -172,8 +175,18 @@ void CGameLogic::Update()
     float NewHeading;
     CVector vCurrentPos;
 
+#if defined(GTA_PORT)
+    // SA-MP: no single-player stats (the respect messages) and no city lockdown stars;
+    // the server controls the wanted level.
+    if (!getenv("GTASA_SAMP"))
+    {
+        CStats::UpdateRespectStat(0);
+        CStats::UpdateSexAppealStat();
+    }
+#else
     CStats::UpdateRespectStat(0);
     CStats::UpdateSexAppealStat();
+#endif
     SetPlayerWantedLevelForForbiddenTerritories(false);
 
     if (CCutsceneMgr::IsCutsceneProcessing())
@@ -1115,6 +1128,12 @@ static CVector AreaLasVegas[NUM_AREA_LASVEGAS_POINTS] = {
 
 void CGameLogic::SetPlayerWantedLevelForForbiddenTerritories(bool bAlways)
 {
+#if defined(GTA_PORT)
+    // SA-MP: Las Venturas and San Fierro are open; the single-player lockdown does
+    // not give wanted stars.
+    if (getenv("GTASA_SAMP"))
+        return;
+#endif
     if (bAlways || (CTimer::m_FrameCounter & FORBIDDEN_TERRITORIES_FRAME_MASK) == FORBIDDEN_TERRITORIES_FRAME)
     {
         if (FindPlayerCoors().z > WORLD_INTERIOR_MIN_Z)

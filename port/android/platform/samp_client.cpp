@@ -23,6 +23,7 @@
 #include <string>
 
 extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info);
+extern "C" void PortSampGameSetWantedLevel(int level);
 extern "C" void PortDebugTrace(const char *stage, const char *detail);
 extern "C" void PortDebugTracef(const char *stage, const char *format, ...);
 
@@ -80,6 +81,7 @@ extern "C" void PortSampTick(void)
 
     while (network.drainEvent(event)) {
         bool spawn = false;
+        int wantedLevel = -1;
         {
             std::lock_guard<std::mutex> lock(g_mutex);
             switch (event.type) {
@@ -118,6 +120,10 @@ extern "C" void PortSampTick(void)
             case SampNetwork::Event::ServerChat:
                 append_chat_locked(event.text);
                 break;
+            case SampNetwork::Event::SetPlayerWantedLevel:
+                PortDebugTracef("samp", "network event: SetPlayerWantedLevel %d", event.value);
+                wantedLevel = event.value;
+                break;
             case SampNetwork::Event::ConnectionFailed:
                 set_status_locked("Connection failed: " +
                                   (event.text.empty() ? std::string("rejected") : event.text));
@@ -133,6 +139,8 @@ extern "C" void PortSampTick(void)
                 break;
             }
         }
+        if (wantedLevel >= 0)
+            PortSampGameSetWantedLevel(wantedLevel);
         if (spawn)
             __android_log_print(ANDROID_LOG_INFO, kTag, "spawn requested on game thread");
     }

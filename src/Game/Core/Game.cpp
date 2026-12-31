@@ -205,6 +205,16 @@ void CGame::FinalShutdown()
     CdStreamShutdown();
 }
 
+#if defined(GTA_PORT)
+uint8 CGame::ms_nSampWantedLevel = 0;
+
+// SA-MP: CGame::SetWantedLevel(BYTE) sets the HUD wanted level only (RPC 133).
+void CGame::SetWantedLevel(uint8 level)
+{
+    ms_nSampWantedLevel = level;
+}
+#endif
+
 void CGame::InitAfterLostFocus()
 {
 #if defined(GTA_PORT)

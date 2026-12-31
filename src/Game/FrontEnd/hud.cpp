@@ -1,4 +1,7 @@
 #include "hud.h"
+#if defined(GTA_PORT)
+#include <stdlib.h>
+#endif
 #include "../Animation/CutsceneMgr.h"
 #include "../Audio/PC/GameAudioEvents.h"
 #include "../Control/garages.h"
@@ -2068,6 +2071,15 @@ void CHud::DrawWanted()
 
     Int32 nWantedLevel = FindPlayerWanted()->m_WantedLevel;
     Int32 nWantedParole = FindPlayerWanted()->m_WantedLevelBeforeParole;
+#if defined(GTA_PORT)
+    // SA-MP: the stars show the level the server set (CGame::SetWantedLevel), not
+    // the single-player wanted level; the game's police system stays clean.
+    if (getenv("GTASA_SAMP"))
+    {
+        nWantedLevel = CGame::ms_nSampWantedLevel;
+        nWantedParole = 0;
+    }
+#endif
 
     if (m_LastWanted != nWantedLevel)
     {
