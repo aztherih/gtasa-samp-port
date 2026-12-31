@@ -41,6 +41,9 @@ constexpr int kRpcConnectionRejected = 130;
 constexpr int kRpcPlayerInit = 139;
 constexpr int kRpcClientMessage = 93;
 constexpr int kRpcPlayerChat = 101;
+constexpr int kRpcRequestClass = 128;
+constexpr int kRpcRequestSpawn = 129;
+constexpr int kRpcPlayerSpawn = 52;
 constexpr int kPollSleepMs = 5;
 constexpr int kConnectTimeoutMs = 20000;
 
@@ -101,6 +104,46 @@ std::string read_text(const unsigned char *data, int bytes, int offset, int leng
     if (offset < 0 || length <= 0 || offset + length > bytes)
         return std::string();
     return std::string(reinterpret_cast<const char *>(data + offset), static_cast<size_t>(length));
+}
+
+}  // namespace
+
+namespace {
+
+// LocalSpawnInfo wire layout (packed, 50 bytes): team u8, model i32,
+// customModel i32, unknown u8, position 3xf32, rotation f32, weapons 3xi32,
+// ammo 3xi32.
+SampNetwork::SpawnInfo parse_spawn_info(const unsigned char *data)
+{
+    SampNetwork::SpawnInfo info;
+    auto read_i32 = [data](int offset) {
+        return static_cast<int>(static_cast<std::uint32_t>(data[offset]) |
+                                (static_cast<std::uint32_t>(data[offset + 1]) << 8) |
+                                (static_cast<std::uint32_t>(data[offset + 2]) << 16) |
+                                (static_cast<std::uint32_t>(data[offset + 3]) << 24));
+    };
+    auto read_f32 = [data](int offset) {
+        std::uint32_t bits = static_cast<std::uint32_t>(data[offset]) |
+                             (static_cast<std::uint32_t>(data[offset + 1]) << 8) |
+                             (static_cast<std::uint32_t>(data[offset + 2]) << 16) |
+                             (static_cast<std::uint32_t>(data[offset + 3]) << 24);
+        float value;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    };
+    info.team = data[0];
+    info.model = read_i32(1);
+    info.x = read_f32(10);
+    info.y = read_f32(14);
+    info.z = read_f32(18);
+    info.rotation = read_f32(22);
+    info.weapons[0] = read_i32(26);
+    info.weapons[1] = read_i32(30);
+    info.weapons[2] = read_i32(34);
+    info.ammo[0] = read_i32(38);
+    info.ammo[1] = read_i32(42);
+    info.ammo[2] = read_i32(46);
+    return info;
 }
 
 }  // namespace
@@ -250,6 +293,12 @@ bool SampNetwork::sendChat(const std::string &text)
     return true;
 }
 
+void SampNetwork::notifySpawned()
+{
+    if (running_.load(std::memory_order_acquire))
+        spawnNotify_.store(true, std::memory_order_release);
+}
+
 void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string nickname,
                              std::string serial, std::string version)
 {
@@ -299,6 +348,12 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
 
     RakClient client;
     g_active = this;
+    wantRequestClass_ = false;
+    pendingRequestSpawn_ = false;
+    waitingForSpawnReply_ = false;
+    hasSpawnInfo_ = false;
+    spawnInfo_ = SpawnInfo();
+    spawnNotify_.store(false, std::memory_order_release);
 
     auto on_rejected = [](RPCParameters *params) {
         const unsigned char *data = params->input;
@@ -327,9 +382,58 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
             g_active->log("Connection accepted: PlayerInit received");
             g_active->playerInit_.store(true, std::memory_order_release);
             g_active->phase_.store(PlayerInit, std::memory_order_release);
+            g_active->wantRequestClass_ = true;
             Event event;
             event.type = Event::PlayerInit;
             g_active->pushEvent(event);
+        }
+    };
+    auto on_request_class = [](RPCParameters *params) {
+        const unsigned char *data = params->input;
+        int bytes = static_cast<int>((params->numberOfBitsOfData + 7) / 8);
+        if (g_active) {
+            int outcome = bytes >= 1 ? static_cast<int>(data[0]) : 0;
+            g_active->log("RX RPC %d RequestClass bytes=%d outcome=%d", kRpcRequestClass, bytes,
+                          outcome);
+            if (outcome && bytes >= 51) {
+                g_active->spawnInfo_ = parse_spawn_info(data + 1);
+                g_active->hasSpawnInfo_ = true;
+                g_active->pendingRequestSpawn_ = true;
+                g_active->log("spawn info: team=%d model=%d pos=%.2f %.2f %.2f rot=%.2f "
+                              "weapons=%d/%d/%d ammo=%d/%d/%d",
+                              g_active->spawnInfo_.team, g_active->spawnInfo_.model,
+                              g_active->spawnInfo_.x, g_active->spawnInfo_.y,
+                              g_active->spawnInfo_.z, g_active->spawnInfo_.rotation,
+                              g_active->spawnInfo_.weapons[0], g_active->spawnInfo_.weapons[1],
+                              g_active->spawnInfo_.weapons[2], g_active->spawnInfo_.ammo[0],
+                              g_active->spawnInfo_.ammo[1], g_active->spawnInfo_.ammo[2]);
+            } else {
+                g_active->pendingRequestSpawn_ = false;
+                g_active->log("RequestClass refused by server (outcome=%d bytes=%d)", outcome,
+                              bytes);
+            }
+        }
+    };
+    auto on_request_spawn = [](RPCParameters *params) {
+        const unsigned char *data = params->input;
+        int bytes = static_cast<int>((params->numberOfBitsOfData + 7) / 8);
+        if (g_active) {
+            int outcome = bytes >= 1 ? static_cast<int>(data[0]) : 0;
+            g_active->log("RX RPC %d RequestSpawn bytes=%d outcome=%d waiting=%d",
+                          kRpcRequestSpawn, bytes, outcome,
+                          g_active->waitingForSpawnReply_ ? 1 : 0);
+            if (outcome == 2 ||
+                (outcome && g_active->waitingForSpawnReply_)) {
+                if (g_active->hasSpawnInfo_) {
+                    Event event;
+                    event.type = Event::Spawn;
+                    event.spawn = g_active->spawnInfo_;
+                    g_active->pushEvent(event);
+                } else {
+                    g_active->log("RequestSpawn accepted but no spawn info is stored");
+                }
+            }
+            g_active->waitingForSpawnReply_ = false;
         }
     };
     auto on_client_message = [](RPCParameters *params) {
@@ -387,6 +491,8 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
     client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcPlayerInit), on_player_init);
     client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcClientMessage), on_client_message);
     client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcPlayerChat), on_player_chat);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcRequestClass), on_request_class);
+    client.RegisterAsRemoteProcedureCall(const_cast<int *>(&kRpcRequestSpawn), on_request_spawn);
     client.SetPassword("");
 
     bool initiated = client.Connect(ip, port, 0, 0, 2);
@@ -426,6 +532,30 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
             pushEvent(event);
             finished = true;
             break;
+        }
+
+        if (wasConnected && wantRequestClass_) {
+            wantRequestClass_ = false;
+            RakNet::BitStream out;
+            out.Write(static_cast<int>(0));  // first class selection
+            int rpc = kRpcRequestClass;
+            bool ok = client.RPC(&rpc, &out, HIGH_PRIORITY, RELIABLE, 0, false);
+            log("TX RPC %d RequestClass selection=0 result=%s", kRpcRequestClass,
+                ok ? "ok" : "fail");
+        }
+        if (wasConnected && pendingRequestSpawn_) {
+            pendingRequestSpawn_ = false;
+            RakNet::BitStream out;
+            int rpc = kRpcRequestSpawn;
+            bool ok = client.RPC(&rpc, &out, HIGH_PRIORITY, RELIABLE, 0, false);
+            waitingForSpawnReply_ = ok;
+            log("TX RPC %d RequestSpawn result=%s", kRpcRequestSpawn, ok ? "ok" : "fail");
+        }
+        if (wasConnected && spawnNotify_.exchange(false, std::memory_order_acq_rel)) {
+            RakNet::BitStream out;
+            int rpc = kRpcPlayerSpawn;
+            bool ok = client.RPC(&rpc, &out, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false);
+            log("TX RPC %d PlayerSpawn result=%s", kRpcPlayerSpawn, ok ? "ok" : "fail");
         }
 
         // Send queued chat messages on this thread (RakClient is not thread-safe).

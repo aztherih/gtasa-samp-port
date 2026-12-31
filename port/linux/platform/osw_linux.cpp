@@ -2307,7 +2307,7 @@ int main(int argc, char **argv)
                 // also ends the user pause its opening started (CMenuManager's exit, Frontend.cpp), or the game's
                 // timer stays paused: no fade in (DoFade returns), and a dark screen over the last loading screen.
                 // The exit also sets the brightness's gamma ramp
-                if (getenv("GTASA_PORT_PLAY") && FrontEndMenuManager.m_field5c) {
+                if ((getenv("GTASA_PORT_PLAY") || getenv("GTASA_SAMP")) && FrontEndMenuManager.m_field5c) {
                     FrontEndMenuManager.m_field5c = false;
                     CTimer::EndUserPause();
                     gamma.setGamma(FrontEndMenuManager.m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
@@ -2330,6 +2330,12 @@ int main(int argc, char **argv)
                     FrontEndMenuManager.m_PrefsFrameLimiter = atoi(limiter) != 0;
                 break;
             case GS_PLAYING_GAME: {
+#if defined(__ANDROID__)
+                // SA-MP mode: the game has no main.scm player. Wait until the
+                // SA-MP bridge creates it from the server spawn info.
+                if (getenv("GTASA_SAMP") && FindPlayerPed() == NULL)
+                    break;
+#endif
 #if defined(GTA_FIXES)
                 if (bRWInitialised) {  // the frame limit (#4932)
                     WaitForFrameLimit();

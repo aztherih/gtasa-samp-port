@@ -596,7 +596,7 @@ public class GateActivity extends Activity {
             }
             showSampStatus("Not connected");
         }
-        startGame();
+        startGame(false);
     }
 
     private void showFolderMenu() {
@@ -1465,7 +1465,7 @@ public class GateActivity extends Activity {
             case SampClient.PHASE_PLAYER_INIT: {
                 setSampStatus("Player init received. Starting game...");
                 if (!launching) {
-                    startGame();
+                    startGame(true);
                     if (!launching) {
                         SampClient.disconnect();
                         sampLastPhase = SampClient.PHASE_IDLE;
@@ -2464,7 +2464,7 @@ public class GateActivity extends Activity {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void startGame() {
+    private void startGame(boolean sampMode) {
         if (launching)
             return;
         saveSettings();
@@ -2479,7 +2479,7 @@ public class GateActivity extends Activity {
             showFilesDialog(dir);
             return;
         }
-        if (!writeLauncherConf(dir))
+        if (!writeLauncherConf(dir, sampMode))
             return;
         launching = true;
         if (snowView != null)
@@ -2518,7 +2518,7 @@ public class GateActivity extends Activity {
     }
 
     /** The native entry point (main.c) reads these before starting the game. */
-    private boolean writeLauncherConf(File dir) {
+    private boolean writeLauncherConf(File dir, boolean sampMode) {
         int[] size = selectedResolution();
         StringBuilder out = new StringBuilder();
         out.append("datadir=").append(dir.getAbsolutePath()).append('\n');
@@ -2527,6 +2527,8 @@ public class GateActivity extends Activity {
         out.append("renderer=").append(LauncherSettings.RENDERER).append('\n');
         out.append("audio=").append(audio ? "on" : "off").append('\n');
         out.append("shadows=").append(selectedShadows()).append('\n');
+        if (sampMode)
+            out.append("samp=1\n");
         try (FileWriter writer = new FileWriter(new File(getFilesDir(), "launcher.conf"))) {
             writer.write(out.toString());
             return true;

@@ -1,37 +1,116 @@
-// SA-MP P4 game bridge. Called on the game thread from PortSampTick when the
-// network thread reports that RPC 139 (PlayerInit) arrived.
+// SA-MP game bridge. Called on the game thread from PortSampTick when the
+// network thread reports an accepted spawn (RPC 128 spawn info + RPC 129).
 //
-// Minimal for P4: put the local player at a fixed spawn point with full
-// health and no wanted level, and enable the HUD. No player or vehicle sync.
+// Creates the local player ped when the SA-MP game mode has no main.scm
+// player, then applies the server spawn info: skin, position, heading,
+// weapons, health, camera, streaming and HUD. No player or vehicle sync yet.
+
+#include "samp_spawn_info.h"
+
+#include "win/GameState.h"
+#include "win/osw.h"
 
 #include "Core/World.h"
 #include "Core/player.h"
+#include "Core/Pad.h"
+#include "Core/Camera.h"
 #include "Peds/PlayerPed.h"
 #include "FrontEnd/Frontend.h"
 #include "Control/script.h"
+#include "Renderer/Streaming.h"
+#include "ModelInfo/ModelInfo.h"
 
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
-extern "C" int PortSampGameSpawnPlayer(void)
+static bool SampReadyForSpawn(void)
 {
-    CPlayerPed *ped = FindPlayerPed();
+    if (gGameState != GS_PLAYING_GAME)
+        return false;
+    if (!CStreaming::IsInitialised())
+        return false;
+    return true;
+}
+
+extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info)
+{
+    if (!info)
+        return 0;
+    if (!SampReadyForSpawn())
+        return 0;
+
     CTheScripts::bDisplayHud = true;
     FrontEndMenuManager.m_PrefsDisplayHud = true;
 
-    if (!ped)
-        return 0;
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped) {
+        if (!CStreaming::HasModelLoaded(0)) {
+            CStreaming::RequestSpecialModel(0, "player",
+                                            STRFLAG_DONTDELETE | STRFLAG_FORCE_LOAD |
+                                                STRFLAG_PRIORITY_LOAD);
+            CStreaming::LoadAllRequestedModels(true);
+        }
+        CPlayerPed::SetupPlayerPed(0);
+        ped = FindPlayerPed();
+        if (!ped)
+            return 0;
+        ped->SetCharCreatedBy(MISSION_CHAR);
+    }
 
-    CVector pos(2495.0f, -1692.0f, 13.5f);  // Grove Street, Los Santos
-    CTheScripts::ClearSpaceForMissionEntity(pos, ped);
+    int model = info->model;
+    if (model < 0 || model > 311)
+        model = 0;
+    if (model > 0 && !CStreaming::HasModelLoaded(model)) {
+        if (model < NUM_MODEL_INFOS) {
+            CStreaming::RequestModel(model, STRFLAG_PRIORITY_LOAD);
+            CStreaming::LoadAllRequestedModels(true);
+        }
+        if (!CStreaming::HasModelLoaded(model))
+            model = 0;
+    }
+    if (model == 0 && !CStreaming::HasModelLoaded(0)) {
+        CStreaming::RequestSpecialModel(0, "player",
+                                        STRFLAG_DONTDELETE | STRFLAG_FORCE_LOAD |
+                                            STRFLAG_PRIORITY_LOAD);
+        CStreaming::LoadAllRequestedModels(true);
+    }
+
+    ped->SetModelIndex(model);
+    ped->ClearWeapons();
+    for (int i = 0; i < 3; ++i) {
+        int weapon = info->weapons[i];
+        if (weapon > 0 && weapon < 47) {
+            UInt32 ammo = info->ammo[i] < 0 ? 0 : static_cast<UInt32>(info->ammo[i]);
+            ped->GiveWeapon(static_cast<eWeaponType>(weapon), ammo, false);
+        }
+    }
+
+    CVector pos(info->x, info->y, info->z);
+    CStreaming::LoadScene(pos);
+
     ped->Teleport(pos, false);
-    ped->SetHeading(0.0f);
+    float heading = info->rotation * 3.14159265f / 180.0f;
+    ped->SetCurrentHeading(heading);
+    ped->SetDesiredHeading(heading);
+    ped->SetOrientation(0.0f, 0.0f, heading);
+    ped->SetHeading(heading);
     ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
-    ped->m_nHealth = 100.0f;
-    ped->m_nArmour = 0.0f;
+    ped->SetHealth(100.0f);
+    ped->SetArmour(0.0f);
     ped->CheatWantedLevel(0);
-    CWorld::Players[CWorld::PlayerInFocus].PlayerState = CPlayerInfo::PLAYERSTATE_PLAYING;
+    ped->SetInitialState(false);
 
-    fprintf(stderr, "samp: spawned local player at %.1f %.1f %.1f, HUD enabled\n", pos.x, pos.y,
-            pos.z);
+    CTheScripts::ClearSpaceForMissionEntity(pos, ped);
+    CWorld::Players[CWorld::PlayerInFocus].PlayerState = CPlayerInfo::PLAYERSTATE_PLAYING;
+    CPad::GetPad(CWorld::PlayerInFocus)->DisablePlayerControls = 0;
+
+    TheCamera.Restore();
+    TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+    TheCamera.RestoreWithJumpCut();
+
+    fprintf(stderr,
+            "samp: spawned local player model=%d team=%d at %.2f %.2f %.2f rot=%.2f\n",
+            model, info->team, info->x, info->y, info->z, info->rotation);
     return 1;
 }

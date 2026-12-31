@@ -3,12 +3,13 @@
 // - JNI methods on SampClient control the connection and send chat.
 // - PortSampTick runs once per frame on the game thread (called from
 //   osw_linux.cpp's MessageLoop), drains the SampNetwork event queue, and
-//   calls PortSampGameSpawnPlayer on PlayerInit.
+//   calls PortSampGameSpawnPlayer on the Spawn event (server spawn info).
 // - GateActivity polls phase/failure while connecting, and starts the game
 //   only after PlayerInit. GameActivity polls status/takeChat for the overlay.
 //   The network thread never touches game or UI state.
 
 #include "SampNetwork.h"
+#include "samp_spawn_info.h"
 
 #include "samp/proto/samp_key.hpp"
 
@@ -21,7 +22,7 @@
 #include <mutex>
 #include <string>
 
-extern "C" int PortSampGameSpawnPlayer(void);
+extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info);
 
 namespace {
 
@@ -32,6 +33,7 @@ std::mutex g_mutex;
 std::string g_status = "Not connected";
 std::deque<std::string> g_chatLines;
 bool g_spawnPending = false;
+PortSampSpawnInfo g_spawnInfo = {};
 bool g_spawnFailureLogged = false;
 
 SampNetwork &net()
@@ -83,13 +85,29 @@ extern "C" void PortSampTick(void)
                 __android_log_print(ANDROID_LOG_INFO, kTag, "status: connected");
                 break;
             case SampNetwork::Event::PlayerInit:
-                set_status_locked("Connected (waiting for player)");
+                set_status_locked("Connected (waiting for class selection)");
+                __android_log_print(ANDROID_LOG_INFO, kTag,
+                                    "status: PlayerInit received, requesting class");
+                break;
+            case SampNetwork::Event::Spawn: {
+                g_spawnInfo.team = event.spawn.team;
+                g_spawnInfo.model = event.spawn.model;
+                g_spawnInfo.x = event.spawn.x;
+                g_spawnInfo.y = event.spawn.y;
+                g_spawnInfo.z = event.spawn.z;
+                g_spawnInfo.rotation = event.spawn.rotation;
+                for (int i = 0; i < 3; ++i) {
+                    g_spawnInfo.weapons[i] = event.spawn.weapons[i];
+                    g_spawnInfo.ammo[i] = event.spawn.ammo[i];
+                }
+                set_status_locked("Spawn info received");
                 g_spawnPending = true;
                 g_spawnFailureLogged = false;
-                __android_log_print(ANDROID_LOG_INFO, kTag,
-                                    "status: PlayerInit received, waiting to spawn local player");
                 spawn = true;
+                __android_log_print(ANDROID_LOG_INFO, kTag,
+                                    "status: spawn info received, waiting to spawn local player");
                 break;
+            }
             case SampNetwork::Event::ServerChat:
                 append_chat_locked(event.text);
                 break;
@@ -109,23 +127,29 @@ extern "C" void PortSampTick(void)
     }
 
     bool pending = false;
+    PortSampSpawnInfo info = {};
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         pending = g_spawnPending;
+        if (pending)
+            info = g_spawnInfo;
     }
     if (pending) {
         // Runs on the game thread, so touching the game state here is safe.
-        if (PortSampGameSpawnPlayer()) {
-            std::lock_guard<std::mutex> lock(g_mutex);
-            g_spawnPending = false;
-            set_status_locked("Spawned");
+        if (PortSampGameSpawnPlayer(&info)) {
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                g_spawnPending = false;
+                set_status_locked("Spawned");
+            }
+            network.notifySpawned();
             __android_log_print(ANDROID_LOG_INFO, kTag, "status: local player spawned");
         } else {
             std::lock_guard<std::mutex> lock(g_mutex);
             if (!g_spawnFailureLogged) {
                 g_spawnFailureLogged = true;
                 __android_log_print(ANDROID_LOG_INFO, kTag,
-                                    "waiting for the local player to exist before spawning");
+                                    "waiting for the game world before spawning");
             }
         }
     }
@@ -173,6 +197,7 @@ Java_com_alyn_sampport_SampClient_connect(JNIEnv *env, jclass clazz, jstring hos
         g_status = "Connecting to " + hostText + ":" + std::to_string(portValue) + "...";
         g_chatLines.clear();
         g_spawnPending = false;
+        g_spawnInfo = PortSampSpawnInfo();
         g_spawnFailureLogged = false;
     }
     std::string serial = samp::proto::key::generate("samp_clone", 1001);

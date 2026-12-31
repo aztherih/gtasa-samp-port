@@ -56,6 +56,7 @@
 #include "../Vehicles/train.h"
 #include <new>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 // the original's file works out Camera.h and handlingMgr.h's constants at startup (850200-8502a0, #383)
 #include "../Vehicles/handlingMgr.h"
@@ -2901,6 +2902,17 @@ void CStreaming::Init()
     Init2();
 }
 
+#if defined(GTA_PORT)
+static bool SampFileExists(const char *pName)
+{
+    s_native fid = CFileMgr::OpenFile(pName, "rb");
+    if (fid <= 0)
+        return false;
+    CFileMgr::CloseFile(fid);
+    return true;
+}
+#endif
+
 void CFileLoader::LoadLevel(const char *pDatFilename)
 {
     s_native fd;
@@ -2910,12 +2922,42 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
     RwTexDictionary *pCurrentTxd = RwTexDictionaryGetCurrent();
     RwTexDictionary *pTxd;
     bool startedLoadingIPLs = false;
+#if defined(GTA_PORT)
+    bool sampMode = getenv("GTASA_SAMP") != NULL && strcmp(pDatFilename, "DATA\\GTA.DAT") == 0;
+#endif
 
     if (pCurrentTxd == NULL)
     {
         pCurrentTxd = RwTexDictionaryCreate();
         RwTexDictionarySetCurrent(pCurrentTxd);
     }
+
+#if defined(GTA_PORT)
+    if (sampMode)
+    {
+        // SA-MP extra data: textures, model definitions and the SAMP image
+        // archives. The images must be in the streaming image list before the
+        // first IPL below calls CStreaming::Init (which reads the directory).
+        if (SampFileExists("SAMP\\blanktex.txd"))
+        {
+            pTxd = LoadTexDictionary("SAMP\\blanktex.txd");
+            AddTexDictionaries(pCurrentTxd, pTxd);
+            RwTexDictionaryDestroy(pTxd);
+        }
+        if (SampFileExists("SAMP\\samaps.txd"))
+        {
+            pTxd = LoadTexDictionary("SAMP\\samaps.txd");
+            AddTexDictionaries(pCurrentTxd, pTxd);
+            RwTexDictionaryDestroy(pTxd);
+        }
+        if (SampFileExists("SAMP\\SAMP.IMG"))
+            CStreaming::AddImageToList("SAMP\\SAMP.IMG", true);
+        if (SampFileExists("SAMP\\SAMPCOL.IMG"))
+            CStreaming::AddImageToList("SAMP\\SAMPCOL.IMG", true);
+        if (SampFileExists("SAMP\\SAMP.IDE"))
+            LoadObjectTypes("SAMP\\SAMP.IDE");
+    }
+#endif
 
     fd = CFileMgr::OpenFile(pDatFilename, "r");
 
@@ -3004,6 +3046,14 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
     }
 
     CFileMgr::CloseFile(fd);
+
+#if defined(GTA_PORT)
+    if (sampMode && startedLoadingIPLs && SampFileExists("SAMP\\SAMP.IPL"))
+    {
+        LoadingScreenLoadingFile("SAMP\\SAMP.IPL");
+        LoadScene("SAMP\\SAMP.IPL");
+    }
+#endif
 
     RwTexDictionarySetCurrent(pCurrentTxd);
 

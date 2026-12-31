@@ -25,6 +25,18 @@ public:
         Closed = 5,
     };
 
+    // Spawn record from RPC 128 (RequestClass reply), packed as 50 wire bytes.
+    struct SpawnInfo {
+        int team = 0;
+        int model = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        float rotation = 0.0f;
+        int weapons[3] = {-1, -1, -1};
+        int ammo[3] = {0, 0, 0};
+    };
+
     struct Event {
         enum Type {
             Connected,
@@ -32,12 +44,14 @@ public:
             ServerChat,
             PlayerInit,
             ConnectionFailed,
+            Spawn,
         };
 
         Type type = Disconnected;
         std::uint32_t color = 0;
         std::string text;
         int reason = 0;
+        SpawnInfo spawn;
     };
 
     SampNetwork();
@@ -58,6 +72,10 @@ public:
     // Queues a chat message (RPC 101, PlayerRequestChatMessage). The network
     // thread sends it on its next loop.
     bool sendChat(const std::string &text);
+
+    // Called by the game thread after the local player was spawned. The
+    // network thread sends RPC 52 (PlayerSpawn) on its next loop.
+    void notifySpawned();
 
     // Drains one event. Call in a loop on the game/render thread once per frame.
     bool drainEvent(Event &out);
@@ -94,6 +112,14 @@ private:
     std::atomic<int> chatSent_{0};
     std::atomic<bool> stop_{false};
     std::atomic<int> phase_{Idle};
+    std::atomic<bool> spawnNotify_{false};
+
+    // Network thread only (set by RPC handlers, read by the loop).
+    bool wantRequestClass_ = false;
+    bool pendingRequestSpawn_ = false;
+    bool waitingForSpawnReply_ = false;
+    bool hasSpawnInfo_ = false;
+    SpawnInfo spawnInfo_;
 
     mutable std::mutex statusMutex_;
     std::string failure_;

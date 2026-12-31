@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <string.h>
 #include <vector>
 #include "Game.h"
@@ -226,10 +227,18 @@ bool CGame::Initialise(const char *pDatFile)
 
     LoadingScreen("Loading the Game", "Start script", NULL);
 
-    CTheScripts::StartTestScript();
-    CTheScripts::Process();
+#if defined(GTA_PORT)
+    // SA-MP mode runs its own game: no singleplayer main.scm script (which
+    // would start the intro and the New Game menu). The SA-MP bridge creates
+    // the local player from the server spawn info instead.
+    if (!getenv("GTASA_SAMP"))
+#endif
+    {
+        CTheScripts::StartTestScript();
+        CTheScripts::Process();
 
-    TheCamera.Process();
+        TheCamera.Process();
+    }
 
     Init3(pDatFile);
 
