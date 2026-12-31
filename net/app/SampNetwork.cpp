@@ -117,6 +117,40 @@ std::string read_text(const unsigned char *data, int bytes, int offset, int leng
     return std::string(reinterpret_cast<const char *>(data + offset), static_cast<size_t>(length));
 }
 
+// Packet 207 (PlayerFootSync): the 68-byte LocalOnfootSyncData the SA-MP 0.3.DL
+// client sends after the packet id. See SampSourceClone localplayer.cpp
+// CLocalPlayer::SendOnfootData and open.mp Shared/NetCode/core.hpp.
+void write_onfoot_sync(const SampNetwork::LocalSync &sync, unsigned char *out)
+{
+    std::memset(out, 0, 69);
+    out[0] = 207;
+    // leftRight (1), upDown (3) and keys (5) stay zero.
+    std::memcpy(out + 7, &sync.x, 4);
+    std::memcpy(out + 11, &sync.y, 4);
+    std::memcpy(out + 15, &sync.z, 4);
+    std::memcpy(out + 19, &sync.qw, 4);
+    std::memcpy(out + 23, &sync.qx, 4);
+    std::memcpy(out + 27, &sync.qy, 4);
+    std::memcpy(out + 31, &sync.qz, 4);
+    int health = sync.health < 0 ? 0 : (sync.health > 100 ? 100 : sync.health);
+    int armour = sync.armour < 0 ? 0 : (sync.armour > 100 ? 100 : sync.armour);
+    out[35] = static_cast<unsigned char>(health);
+    out[36] = static_cast<unsigned char>(armour);
+    int weapon = sync.weapon;
+    if (weapon < 0 || weapon > 46)
+        weapon = 0;
+    out[37] = static_cast<unsigned char>(weapon & 0x3f);
+    out[38] = static_cast<unsigned char>(sync.specialAction & 0xff);
+    float vx = sync.vx, vy = sync.vy, vz = sync.vz;
+    if (vx * vx + vy * vy + vz * vz > 2500.0f) {
+        vx = vy = vz = 0.0f;
+    }
+    std::memcpy(out + 39, &vx, 4);
+    std::memcpy(out + 43, &vy, 4);
+    std::memcpy(out + 47, &vz, 4);
+    // surfing offset (51), surfing vehicle (63) and animation (65) stay zero.
+}
+
 std::uint16_t read_u16(const unsigned char *data)
 {
     return static_cast<std::uint16_t>(data[0] | (data[1] << 8));
@@ -309,6 +343,13 @@ int SampNetwork::copyRemotePlayers(RemotePlayer *out, int maxCount) const
     for (size_t i = 0; i < remotePlayers_.size() && count < maxCount; ++i)
         out[count++] = remotePlayers_[i];
     return count;
+}
+
+void SampNetwork::setLocalSync(const LocalSync &sync)
+{
+    std::lock_guard<std::mutex> lock(syncMutex_);
+    localSync_ = sync;
+    hasLocalSync_ = true;
 }
 
 int SampNetwork::copyRemoteVehicles(RemoteVehicle *out, int maxCount) const
@@ -646,6 +687,12 @@ bool SampNetwork::connect(const std::string &host, std::uint16_t port,
         failure_.clear();
     }
     resetRemoteState();
+    syncEnabled_.store(false);
+    {
+        std::lock_guard<std::mutex> lock(syncMutex_);
+        localSync_ = LocalSync();
+        hasLocalSync_ = false;
+    }
     connected_.store(false);
     playerInit_.store(false);
     chatSent_.store(0);
@@ -993,6 +1040,8 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
     bool sentJoin = false;
     bool wasConnected = false;
     bool finished = false;
+    bool loggedFirstSync = false;
+    std::chrono::steady_clock::time_point lastSyncSend;
 
     while (!stop_.load(std::memory_order_acquire)) {
         long elapsed = static_cast<long>(
@@ -1033,6 +1082,37 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
             int rpc = kRpcPlayerSpawn;
             bool ok = client.RPC(&rpc, &out, HIGH_PRIORITY, RELIABLE_ORDERED, 0, false);
             log("TX RPC %d PlayerSpawn result=%s", kRpcPlayerSpawn, ok ? "ok" : "fail");
+            if (ok)
+                syncEnabled_.store(true, std::memory_order_release);
+        }
+
+        // Send on-foot sync (packet 207) at the standard client rate. open.mp
+        // streams players and vehicles to a player only after that player's
+        // own sync updates run, so the world stays empty without this.
+        if (wasConnected && syncEnabled_.load(std::memory_order_acquire)) {
+            LocalSync sync;
+            bool have = false;
+            {
+                std::lock_guard<std::mutex> lock(syncMutex_);
+                have = hasLocalSync_;
+                sync = localSync_;
+            }
+            if (have) {
+                auto now = std::chrono::steady_clock::now();
+                if (lastSyncSend.time_since_epoch().count() == 0 ||
+                    now - lastSyncSend >= std::chrono::milliseconds(40)) {
+                    lastSyncSend = now;
+                    unsigned char packet[69];
+                    write_onfoot_sync(sync, packet);
+                    client.Send(reinterpret_cast<const char *>(packet), 69, HIGH_PRIORITY,
+                                UNRELIABLE_SEQUENCED, 1);
+                    if (!loggedFirstSync) {
+                        loggedFirstSync = true;
+                        log("TX packet 207 OnfootSync pos=%.1f %.1f %.1f health=%d weapon=%d",
+                            sync.x, sync.y, sync.z, sync.health, sync.weapon);
+                    }
+                }
+            }
         }
 
         // Send queued chat messages on this thread (RakClient is not thread-safe).
@@ -1169,6 +1249,7 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
         std::this_thread::sleep_for(std::chrono::milliseconds(kPollSleepMs));
     }
 
+    syncEnabled_.store(false);
     client.Disconnect(0, 0);
     g_active = nullptr;
     if (wasConnected && !finished) {

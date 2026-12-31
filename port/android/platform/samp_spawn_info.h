@@ -33,6 +33,25 @@ typedef struct PortSampRemotePlayer {
     float qz;
 } PortSampRemotePlayer;
 
+// Local player snapshot for the OnfootSync packet (207), filled on the game
+// thread every frame and sent by SampNetwork at the standard send rate.
+typedef struct PortSampLocalSync {
+    float x;
+    float y;
+    float z;
+    float qw;
+    float qx;
+    float qy;
+    float qz;
+    float vx;
+    float vy;
+    float vz;
+    int health;
+    int armour;
+    int weapon;
+    int specialAction;
+} PortSampLocalSync;
+
 typedef struct PortSampRemoteVehicle {
     int id;
     int model;

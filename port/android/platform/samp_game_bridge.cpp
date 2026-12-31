@@ -35,10 +35,12 @@
 #include "Vehicles/Trailer.h"
 #include "Maths/matrix.h"
 #include "Maths/Quaternion.h"
+#include "Weapons/Weapon.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static bool SampReadyForSpawn(void)
 {
@@ -167,6 +169,72 @@ extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info)
     return 1;
 }
 
+// ---- local player on-foot sync (packet 207) --------------------------------
+
+namespace {
+
+// Same component conversion as SampSourceClone GameMatrixComponentsToQuaternion
+// (util.cpp): right, up, at basis to w, x, y, z.
+void SampMatrixComponentsToQuaternion(float m00, float m01, float m02, float m10, float m11,
+                                      float m12, float m20, float m21, float m22, float *w, float *x,
+                                      float *y, float *z)
+{
+    float term = m00 + m11 + m22 + 1.0f;
+    if (term < 0.0f)
+        term = 0.0f;
+    float qw = sqrtf(term) * 0.5f;
+    term = m00 + 1.0f - m11 - m22;
+    if (term < 0.0f)
+        term = 0.0f;
+    float qx = sqrtf(term) * 0.5f;
+    term = 1.0f - m00 + m11 - m22;
+    if (term < 0.0f)
+        term = 0.0f;
+    float qy = sqrtf(term) * 0.5f;
+    term = 1.0f - m00 - m11 + m22;
+    if (term < 0.0f)
+        term = 0.0f;
+    float qz = sqrtf(term) * 0.5f;
+    *w = qw;
+    *x = (m21 - m12) < 0.0f ? -qx : qx;
+    *y = (m02 - m20) < 0.0f ? -qy : qy;
+    *z = (m10 - m01) < 0.0f ? -qz : qz;
+}
+
+}  // namespace
+
+extern "C" int PortSampGameReadLocalSync(PortSampLocalSync *out)
+{
+    if (!out)
+        return 0;
+    if (!CStreaming::IsInitialised())
+        return 0;
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped)
+        return 0;
+    CVector pos = ped->GetPosition();
+    CMatrix &mat = ped->GetMatrix();
+    out->x = pos.x;
+    out->y = pos.y;
+    out->z = pos.z;
+    SampMatrixComponentsToQuaternion(mat.xx, mat.yx, mat.zx, mat.xy, mat.yy, mat.zy, mat.xz,
+                                     mat.yz, mat.zz, &out->qw, &out->qx, &out->qy, &out->qz);
+    CVector speed = ped->GetMoveSpeed();
+    out->vx = speed.x;
+    out->vy = speed.y;
+    out->vz = speed.z;
+    float health = ped->GetHealth();
+    float armour = ped->GetArmour();
+    out->health = (int)(health < 0.0f ? 0.0f : (health > 100.0f ? 100.0f : health));
+    out->armour = (int)(armour < 0.0f ? 0.0f : (armour > 100.0f ? 100.0f : armour));
+    int weapon = (int)ped->GetWeapon()->GetWeaponType();
+    if (weapon < 0 || weapon > 46)
+        weapon = 0;
+    out->weapon = weapon;
+    out->specialAction = 0;
+    return 1;
+}
+
 extern "C" void PortSampGameSetWantedLevel(int level)
 {
     if (level < 0)
@@ -220,6 +288,8 @@ struct RemoteVehicleSlot {
     CVehicle *vehicle;
     int id;
     int model;
+    int requestedModel;
+    unsigned int requestFrame;
     float x, y, z;
     float qw, qx, qy, qz;
     unsigned int seen;
@@ -229,6 +299,8 @@ struct RemotePedSlot {
     CPed *ped;
     int id;
     int model;
+    int requestedModel;
+    unsigned int requestFrame;
     int vehicle;
     float x, y, z;
     float qw, qx, qy, qz;
@@ -335,10 +407,19 @@ extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int
                 entry.vehicle = NULL;
             }
             if (!CStreaming::HasModelLoaded(in.model)) {
-                CStreaming::RequestModel(in.model, STRFLAG_PRIORITY_LOAD);
-                CStreaming::LoadAllRequestedModels(true);
-                if (!CStreaming::HasModelLoaded(in.model))
-                    continue;
+                // Ask the streaming thread once, then wait for a later frame.
+                // Never block the game thread waiting for a disk read.
+                if (entry.requestedModel != in.model ||
+                    g_remoteFrame - entry.requestFrame > 120) {
+                    entry.requestedModel = in.model;
+                    entry.requestFrame = g_remoteFrame;
+                    CStreaming::RequestModel(in.model,
+                                             STRFLAG_DONTDELETE | STRFLAG_PRIORITY_LOAD);
+                    if (g_remoteFrame < 64)
+                        fprintf(stderr, "samp: request vehicle model %d for id=%d\n", in.model,
+                                in.id);
+                }
+                continue;
             }
             entry.vehicle = CreateRemoteVehicle(in.model, in.x, in.y, in.z);
             entry.id = in.id;
@@ -395,10 +476,14 @@ extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int
                 entry.ped = NULL;
             }
             if (!CStreaming::HasModelLoaded(in.model)) {
-                CStreaming::RequestModel(in.model, STRFLAG_PRIORITY_LOAD);
-                CStreaming::LoadAllRequestedModels(true);
-                if (!CStreaming::HasModelLoaded(in.model))
-                    continue;
+                if (entry.requestedModel != in.model ||
+                    g_remoteFrame - entry.requestFrame > 120) {
+                    entry.requestedModel = in.model;
+                    entry.requestFrame = g_remoteFrame;
+                    CStreaming::RequestModel(in.model,
+                                             STRFLAG_DONTDELETE | STRFLAG_PRIORITY_LOAD);
+                }
+                continue;
             }
             CPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, static_cast<UInt32>(in.model));
             if (!ped)

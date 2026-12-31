@@ -13,9 +13,23 @@
 #include <cstdlib>
 #include <string>
 #include <thread>
+#include <csignal>
+#include <execinfo.h>
+#include <unistd.h>
+
+static void on_segv(int sig)
+{
+    void *frames[32];
+    int n = backtrace(frames, 32);
+    backtrace_symbols_fd(frames, n, 2);
+    _exit(128 + sig);
+}
+
 
 int main(int argc, char **argv)
 {
+    signal(SIGSEGV, on_segv);
+    signal(SIGBUS, on_segv);
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <ip>:<port> [nickname]\n", argv[0]);
         return 2;
@@ -44,6 +58,12 @@ int main(int argc, char **argv)
     bool sawConnected = false;
     bool sawPlayerInit = false;
     bool sentChat = false;
+    bool sawSpawn = false;
+    SampNetwork::LocalSync sync;
+    sync.health = 100;
+    sync.weapon = 22;
+    long lastReport = -2000;
+    std::chrono::steady_clock::time_point spawnAt;
     bool failed = false;
     std::string failure = "timeout";
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -77,14 +97,52 @@ int main(int argc, char **argv)
             case SampNetwork::Event::Disconnected:
                 std::printf("sampjoin: Disconnected (%s)\n", event.text.c_str());
                 break;
+            case SampNetwork::Event::Spawn:
+                std::printf("sampjoin: Spawn event model=%d pos=%.1f %.1f %.1f\n",
+                            event.spawn.model, event.spawn.x, event.spawn.y, event.spawn.z);
+                network.notifySpawned();
+                sawSpawn = true;
+                spawnAt = std::chrono::steady_clock::now();
+                sync.x = event.spawn.x;
+                sync.y = event.spawn.y;
+                sync.z = event.spawn.z;
+                break;
+            case SampNetwork::Event::GiveWeapon:
+                std::printf("sampjoin: GiveWeapon %d ammo %d\n", event.value, event.value2);
+                break;
             }
         }
 
-        if (sawPlayerInit && sentChat && network.chatSentCount() > 0) {
-            std::printf("sampjoin: RESULT: OK (PlayerInit received, chat sent)\n");
-            network.disconnect();
-            return 0;
+        if (sawSpawn) {
+            network.setLocalSync(sync);
+            long ms = static_cast<long>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - spawnAt)
+                    .count());
+            if (ms > lastReport + 1000) {
+                lastReport = ms;
+                SampNetwork::RemotePlayer players[64];
+                SampNetwork::RemoteVehicle vehicles[64];
+                int pc = network.copyRemotePlayers(players, 64);
+                int vc = network.copyRemoteVehicles(vehicles, 64);
+                std::printf("sampjoin: t=%ldms remote players=%d vehicles=%d\n", ms, pc, vc);
+                for (int i = 0; i < pc; ++i)
+                    std::printf("  player id=%d npc=%d model=%d active=%d veh=%d pos=%.1f %.1f %.1f\n",
+                                players[i].id, players[i].npc, players[i].model,
+                                players[i].active, players[i].vehicle, players[i].x,
+                                players[i].y, players[i].z);
+                for (int i = 0; i < vc; ++i)
+                    std::printf("  vehicle id=%d model=%d active=%d pos=%.1f %.1f %.1f\n",
+                                vehicles[i].id, vehicles[i].model, vehicles[i].active,
+                                vehicles[i].x, vehicles[i].y, vehicles[i].z);
+            }
+            if (ms > 8000) {
+                std::printf("sampjoin: RESULT: OK (spawned, observed world)\n");
+                network.disconnect();
+                return 0;
+            }
         }
+
         if (failed)
             break;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));

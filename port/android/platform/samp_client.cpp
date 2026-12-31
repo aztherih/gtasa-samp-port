@@ -29,6 +29,7 @@ extern "C" void PortSampGameResetWeapons(void);
 extern "C" void PortSampGameSetArmedWeapon(int weapon);
 extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int playerCount,
                                          const PortSampRemoteVehicle *vehicles, int vehicleCount);
+extern "C" int PortSampGameReadLocalSync(PortSampLocalSync *out);
 extern "C" void PortDebugTrace(const char *stage, const char *detail);
 extern "C" void PortDebugTracef(const char *stage, const char *format, ...);
 
@@ -233,6 +234,29 @@ extern "C" void PortSampTick(void)
                 PortSampGameResetWeapons();
             else if (action.kind == 3)
                 PortSampGameSetArmedWeapon(action.weapon);
+        }
+    }
+
+    // Send the local player's on-foot sync state to the network thread.
+    if (spawnedNow) {
+        PortSampLocalSync localSync;
+        if (PortSampGameReadLocalSync(&localSync)) {
+            SampNetwork::LocalSync sync;
+            sync.x = localSync.x;
+            sync.y = localSync.y;
+            sync.z = localSync.z;
+            sync.qw = localSync.qw;
+            sync.qx = localSync.qx;
+            sync.qy = localSync.qy;
+            sync.qz = localSync.qz;
+            sync.vx = localSync.vx;
+            sync.vy = localSync.vy;
+            sync.vz = localSync.vz;
+            sync.health = localSync.health;
+            sync.armour = localSync.armour;
+            sync.weapon = localSync.weapon;
+            sync.specialAction = localSync.specialAction;
+            network.setLocalSync(sync);
         }
     }
 

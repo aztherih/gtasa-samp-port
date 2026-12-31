@@ -94,6 +94,18 @@ public:
         SpawnInfo spawn;
     };
 
+    // Local player state for packet 207 (OnfootSync). Filled by the game thread
+    // and sent by the network thread after the server accepted the spawn.
+    struct LocalSync {
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        float qw = 1.0f, qx = 0.0f, qy = 0.0f, qz = 0.0f;
+        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        int health = 100;
+        int armour = 0;
+        int weapon = 0;
+        int specialAction = 0;
+    };
+
     SampNetwork();
     ~SampNetwork();
 
@@ -140,6 +152,9 @@ public:
     int copyRemotePlayers(RemotePlayer *out, int maxCount) const;
     int copyRemoteVehicles(RemoteVehicle *out, int maxCount) const;
 
+    // Latest local player state from the game thread (on-foot sync).
+    void setLocalSync(const LocalSync &sync);
+
     // Last failure text, empty when there was no failure.
     std::string failureText() const;
 
@@ -163,6 +178,11 @@ private:
     mutable std::mutex remoteMutex_;
     std::vector<RemotePlayer> remotePlayers_;
     std::vector<RemoteVehicle> remoteVehicles_;
+
+    mutable std::mutex syncMutex_;
+    LocalSync localSync_;
+    bool hasLocalSync_ = false;
+    std::atomic<bool> syncEnabled_{false};
 
     std::thread thread_;
     std::atomic<bool> running_{false};
