@@ -2,6 +2,13 @@ package com.alyn.sampport;
 
 /** Java bridge to the native SampNetwork client. Used by the launcher and the game. */
 final class SampClient {
+    static {
+        // GateActivity uses this class before GameActivity starts SDL, so the
+        // native libraries must be loaded here too (same order as SDLActivity).
+        System.loadLibrary("SDL2");
+        System.loadLibrary("main");
+    }
+
     static final int PHASE_IDLE = 0;
     static final int PHASE_CONNECTING = 1;
     static final int PHASE_CONNECTED = 2;
