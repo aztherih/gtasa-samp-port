@@ -29,6 +29,9 @@ final class SampClient {
     /** Current connection phase (PHASE_* constant). */
     static native int phase();
 
+    /** True once the local player ped exists from the server spawn info. */
+    static native boolean spawned();
+
     /** Last failure text, empty when there was no failure. */
     static native String failure();
 

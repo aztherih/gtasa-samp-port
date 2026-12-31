@@ -119,6 +119,8 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
                     String text = fps + " FPS";
                     if (!text.contentEquals(fpsView.getText()))
                         fpsView.setText(text);
+                    if (fpsView.getVisibility() != View.VISIBLE)
+                        fpsView.setVisibility(View.VISIBLE);
                 }
             }
             fpsHandler.postDelayed(this, 1000);
@@ -191,6 +193,8 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
                     (int) (8 * density), (int) (3 * density));
             GradientDrawable fpsBackground = Ui.rounded(0xCC1A1A1A, 0x993B3B3B, 8f, 1f);
             fpsView.setBackground(fpsBackground);
+            // Hidden until the game reports a frame rate, so no "-- FPS" over the intro logos.
+            fpsView.setVisibility(View.GONE);
             RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             params.addRule(RelativeLayout.ALIGN_PARENT_TOP);
@@ -225,14 +229,16 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
             cheatMenu = new CheatMenu(this, (RelativeLayout) mLayout, fpsView != null);
 
         // The launcher owns the connection: it connects first and starts the game
-        // only after PlayerInit arrives. Here we only show the chat overlay when a
-        // SA-MP session exists. Plain singleplayer never connects.
-        buildSampOverlay(SampClient.phase() != SampClient.PHASE_IDLE);
+        // only after PlayerInit arrives. The chat panel stays hidden until the
+        // local player has spawned, so it never covers the intro logos.
+        if (SampClient.phase() != SampClient.PHASE_IDLE)
+            buildSampOverlay();
+
         sampHandler.post(sampPollTick);
     }
 
     /** Compact SA-MP chat panel over the game view, in the launcher's dark style. */
-    private void buildSampOverlay(boolean visible) {
+    private void buildSampOverlay() {
         if (mLayout == null)
             return;
         float density = getResources().getDisplayMetrics().density;
@@ -241,7 +247,7 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
         sampPanel.setClickable(true);
         sampPanel.setBackground(Ui.rounded(0xCC1A1A1A, 0x993B3B3B, 10f, 1f));
         sampPanel.setPadding(dp(8f), dp(6f), dp(8f), dp(7f));
-        sampPanel.setVisibility(visible ? View.VISIBLE : View.GONE);
+        sampPanel.setVisibility(View.GONE);
 
         sampStatusView = new TextView(this);
         sampStatusView.setTextColor(Ui.TEXT_SECONDARY);
@@ -313,6 +319,11 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
     }
 
     private void pollSampNetwork() {
+        if (sampPanel != null) {
+            int want = SampClient.spawned() ? View.VISIBLE : View.GONE;
+            if (sampPanel.getVisibility() != want)
+                sampPanel.setVisibility(want);
+        }
         String status = SampClient.status();
         if (status != null && !status.equals(sampStatusText)) {
             sampStatusText = status;

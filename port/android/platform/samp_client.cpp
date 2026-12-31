@@ -33,6 +33,7 @@ std::mutex g_mutex;
 std::string g_status = "Not connected";
 std::deque<std::string> g_chatLines;
 bool g_spawnPending = false;
+bool g_spawned = false;
 PortSampSpawnInfo g_spawnInfo = {};
 bool g_spawnFailureLogged = false;
 
@@ -115,10 +116,12 @@ extern "C" void PortSampTick(void)
                 set_status_locked("Connection failed: " +
                                   (event.text.empty() ? std::string("rejected") : event.text));
                 g_spawnPending = false;
+                g_spawned = false;
                 break;
             case SampNetwork::Event::Disconnected:
                 set_status_locked("Disconnected");
                 g_spawnPending = false;
+                g_spawned = false;
                 break;
             }
         }
@@ -140,6 +143,7 @@ extern "C" void PortSampTick(void)
             {
                 std::lock_guard<std::mutex> lock(g_mutex);
                 g_spawnPending = false;
+                g_spawned = true;
                 set_status_locked("Spawned");
             }
             network.notifySpawned();
@@ -197,6 +201,7 @@ Java_com_alyn_sampport_SampClient_connect(JNIEnv *env, jclass clazz, jstring hos
         g_status = "Connecting to " + hostText + ":" + std::to_string(portValue) + "...";
         g_chatLines.clear();
         g_spawnPending = false;
+        g_spawned = false;
         g_spawnInfo = PortSampSpawnInfo();
         g_spawnFailureLogged = false;
     }
@@ -254,6 +259,15 @@ Java_com_alyn_sampport_SampClient_takeChat(JNIEnv *env, jclass clazz)
     std::string line = g_chatLines.front();
     g_chatLines.pop_front();
     return env->NewStringUTF(line.c_str());
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_alyn_sampport_SampClient_spawned(JNIEnv *env, jclass clazz)
+{
+    (void)env;
+    (void)clazz;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_spawned ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jint JNICALL

@@ -32,7 +32,10 @@ class CWeaponModelInfo;
 #define NUM_MODEL_INFOS 20000
 
 // the model info stores' sizes (ModelInfo.cpp). Real names unknown: Android has the literals
-#define NUM_ATOMIC_MODEL_INFOS 14000  // real name unknown
+// SA-MP: SAMP.IDE adds 1433 objects (IDs 11682-19999) to the stock ~13983, which
+// overflows the original 14000-record store. SA-MP raises the store to one slot
+// per model ID, the size of ms_modelInfoPtrs.
+#define NUM_ATOMIC_MODEL_INFOS 20000  // real name unknown; SA-MP's store holds every object ID
 #define NUM_DAMAGE_ATOMIC_MODEL_INFOS 70  // real name unknown
 #define NUM_LOD_ATOMIC_MODEL_INFOS 1  // real name unknown
 #define NUM_TIME_MODEL_INFOS 169  // real name unknown
