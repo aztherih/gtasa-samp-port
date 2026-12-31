@@ -1,10 +1,11 @@
 // Android app-layer glue for SampNetwork.
 //
-// - JNI methods on GameActivity control the connection and send chat.
+// - JNI methods on SampClient control the connection and send chat.
 // - PortSampTick runs once per frame on the game thread (called from
 //   osw_linux.cpp's MessageLoop), drains the SampNetwork event queue, and
 //   calls PortSampGameSpawnPlayer on PlayerInit.
-// - GameActivity polls nativeSampStatus/nativeSampTakeChat from its UI thread.
+// - GateActivity polls phase/failure while connecting, and starts the game
+//   only after PlayerInit. GameActivity polls status/takeChat for the overlay.
 //   The network thread never touches game or UI state.
 
 #include "SampNetwork.h"
@@ -15,6 +16,7 @@
 #include <jni.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -130,37 +132,61 @@ extern "C" void PortSampTick(void)
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_alyn_sampport_GameActivity_nativeSampConnect(JNIEnv *env, jclass clazz, jstring host,
-                                                      jint port, jstring nickname)
+Java_com_alyn_sampport_SampClient_connect(JNIEnv *env, jclass clazz, jstring host, jint port,
+                                          jstring nickname)
 {
     (void)clazz;
-    std::string hostText = jstring_to_string(env, host);
+    // Raw strings from the text fields, before any cleanup.
+    std::string rawHost = jstring_to_string(env, host);
     std::string nickText = jstring_to_string(env, nickname);
-    if (hostText.empty() || port <= 0 || port > 65535 || nickText.empty()) {
+    __android_log_print(ANDROID_LOG_INFO, kTag,
+                        "JNI connect raw host='%s' port=%d nickname='%s'", rawHost.c_str(),
+                        static_cast<int>(port), nickText.c_str());
+
+    std::string hostText = rawHost;
+    int portValue = static_cast<int>(port);
+    // Accept "ip:port" typed in the host field and default the port to 7777.
+    size_t colon = hostText.rfind(':');
+    if (colon != std::string::npos && hostText.find(':') == colon) {
+        std::string hostPart = hostText.substr(0, colon);
+        std::string portPart = hostText.substr(colon + 1);
+        int parsed = std::atoi(portPart.c_str());
+        if (!hostPart.empty() && parsed > 0 && parsed <= 65535) {
+            hostText = hostPart;
+            portValue = parsed;
+        }
+    }
+    if (portValue == 0)
+        portValue = 7777;
+    if (portValue < 0 || portValue > 65535 || nickText.empty()) {
         std::lock_guard<std::mutex> lock(g_mutex);
         set_status_locked("Connection failed: enter host, port and nickname");
         return;
     }
+    __android_log_print(ANDROID_LOG_INFO, kTag, "JNI connect clean host='%s' port=%d nickname='%s'",
+                        hostText.c_str(), portValue, nickText.c_str());
 
     SampNetwork &network = net();
     network.disconnect();
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        g_status = "Connecting to " + hostText + ":" + std::to_string(port);
+        g_status = "Connecting to " + hostText + ":" + std::to_string(portValue) + "...";
         g_chatLines.clear();
         g_spawnPending = false;
         g_spawnFailureLogged = false;
     }
     std::string serial = samp::proto::key::generate("samp_clone", 1001);
-    if (!network.connect(hostText, static_cast<std::uint16_t>(port), nickText, serial,
+    if (!network.connect(hostText, static_cast<std::uint16_t>(portValue), nickText, serial,
                          "0.3.DL-R1")) {
+        std::string failure = network.failureText();
         std::lock_guard<std::mutex> lock(g_mutex);
-        set_status_locked("Connection failed: could not start network thread");
+        set_status_locked("Connection failed: " +
+                          (failure.empty() ? std::string("could not start network thread") : failure));
     }
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_alyn_sampport_GameActivity_nativeSampDisconnect(JNIEnv *env, jclass clazz)
+Java_com_alyn_sampport_SampClient_disconnect(JNIEnv *env, jclass clazz)
 {
     (void)env;
     (void)clazz;
@@ -174,7 +200,7 @@ Java_com_alyn_sampport_GameActivity_nativeSampDisconnect(JNIEnv *env, jclass cla
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_alyn_sampport_GameActivity_nativeSampSendChat(JNIEnv *env, jclass clazz, jstring text)
+Java_com_alyn_sampport_SampClient_sendChat(JNIEnv *env, jclass clazz, jstring text)
 {
     (void)clazz;
     std::string message = jstring_to_string(env, text);
@@ -186,7 +212,7 @@ Java_com_alyn_sampport_GameActivity_nativeSampSendChat(JNIEnv *env, jclass clazz
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_alyn_sampport_GameActivity_nativeSampStatus(JNIEnv *env, jclass clazz)
+Java_com_alyn_sampport_SampClient_status(JNIEnv *env, jclass clazz)
 {
     (void)clazz;
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -194,7 +220,7 @@ Java_com_alyn_sampport_GameActivity_nativeSampStatus(JNIEnv *env, jclass clazz)
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_alyn_sampport_GameActivity_nativeSampTakeChat(JNIEnv *env, jclass clazz)
+Java_com_alyn_sampport_SampClient_takeChat(JNIEnv *env, jclass clazz)
 {
     (void)clazz;
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -203,4 +229,20 @@ Java_com_alyn_sampport_GameActivity_nativeSampTakeChat(JNIEnv *env, jclass clazz
     std::string line = g_chatLines.front();
     g_chatLines.pop_front();
     return env->NewStringUTF(line.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_alyn_sampport_SampClient_phase(JNIEnv *env, jclass clazz)
+{
+    (void)env;
+    (void)clazz;
+    return static_cast<jint>(net().phase());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_alyn_sampport_SampClient_failure(JNIEnv *env, jclass clazz)
+{
+    (void)clazz;
+    std::string text = net().failureText();
+    return env->NewStringUTF(text.c_str());
 }

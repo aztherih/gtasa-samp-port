@@ -16,6 +16,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.util.DisplayMetrics;
@@ -166,6 +168,19 @@ public class GateActivity extends Activity {
     private LauncherEditText sampPortInput;
     private LauncherEditText sampNickInput;
     private TextView sampStatusLine;
+    private final Handler sampHandler = new Handler(Looper.getMainLooper());
+    private boolean sampPollerRunning;
+    private int sampLastPhase = -1;
+    private final Runnable sampPollTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!sampPollerRunning)
+                return;
+            pollSampConnect();
+            if (sampPollerRunning)
+                sampHandler.postDelayed(this, 100L);
+        }
+    };
 
     private int currentUiState = LauncherSceneView.STATE_NOT_FOUND;
     private boolean searching;
@@ -263,6 +278,7 @@ public class GateActivity extends Activity {
             sceneView.invalidate();
         updateStatus();
         updateSampStatus();
+        startSampPolling();
     }
 
     @Override
@@ -283,6 +299,7 @@ public class GateActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        stopSampPolling();
         if (snowView != null)
             snowView.pause();
         saveSettings();
@@ -291,6 +308,9 @@ public class GateActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopSampPolling();
+        if (SampClient.phase() == SampClient.PHASE_CONNECTING)
+            SampClient.disconnect();
         cancelAutoSearch();
         if (autoSearchExecutor != null) {
             autoSearchExecutor.shutdownNow();
@@ -566,6 +586,15 @@ public class GateActivity extends Activity {
         if (currentUiState == LauncherSceneView.STATE_NOT_FOUND) {
             startAutoSearch(false);
             return;
+        }
+        // PLAY is singleplayer: close any SA-MP connection first.
+        if (SampClient.phase() != SampClient.PHASE_IDLE) {
+            SampClient.disconnect();
+            sampLastPhase = -1;
+            if (prefs != null) {
+                prefs.edit().putString(LauncherSettings.KEY_SAMP_STATUS, "Not connected").apply();
+            }
+            showSampStatus("Not connected");
         }
         startGame();
     }
@@ -1361,7 +1390,9 @@ public class GateActivity extends Activity {
         sampStatusLine.setText(text);
         sampStatusLine.setContentDescription(text);
         boolean error = text.startsWith("Connection failed") || text.startsWith("Enter ")
-                || text.startsWith("Port ") || text.startsWith("Nickname ");
+                || text.startsWith("Port ") || text.startsWith("Nickname ")
+                || text.startsWith("Host ") || text.startsWith("Bad ")
+                || text.startsWith("Not started");
         sampStatusLine.setTextColor(error ? Ui.STATUS_ERROR : Ui.TEXT_SECONDARY);
     }
 
@@ -1371,46 +1402,161 @@ public class GateActivity extends Activity {
         showSampStatus(prefs.getString(LauncherSettings.KEY_SAMP_STATUS, "Not connected"));
     }
 
+    private void startSampPolling() {
+        sampPollerRunning = true;
+        sampLastPhase = -1;
+        sampHandler.removeCallbacks(sampPollTick);
+        sampHandler.post(sampPollTick);
+    }
+
+    private void stopSampPolling() {
+        sampPollerRunning = false;
+        sampHandler.removeCallbacks(sampPollTick);
+    }
+
+    private static int parsePort(String text, int fallback) {
+        if (text == null || text.trim().isEmpty())
+            return fallback;
+        try {
+            int value = Integer.parseInt(text.trim());
+            return (value >= 1 && value <= 65535) ? value : -1;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private static boolean isValidHost(String host) {
+        if (host == null || host.isEmpty())
+            return false;
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (!(Character.isLetterOrDigit(c) || c == '.' || c == '-' || c == '_'))
+                return false;
+        }
+        return true;
+    }
+
+    private void setSampStatus(String text) {
+        if (prefs != null)
+            prefs.edit().putString(LauncherSettings.KEY_SAMP_STATUS, text).apply();
+        showSampStatus(text);
+    }
+
+    /** Polls the native connection from the launcher. The game starts only on PlayerInit. */
+    private void pollSampConnect() {
+        int phase = SampClient.phase();
+        if (phase == sampLastPhase)
+            return;
+        sampLastPhase = phase;
+        switch (phase) {
+            case SampClient.PHASE_IDLE:
+                showSampStatus("Not connected");
+                break;
+            case SampClient.PHASE_CONNECTING: {
+                String host = prefs.getString(LauncherSettings.KEY_SAMP_HOST, "");
+                int port = prefs.getInt(LauncherSettings.KEY_SAMP_PORT,
+                        LauncherSettings.DEFAULT_SAMP_PORT);
+                setSampStatus("Connecting to " + host + ":" + port + "...");
+                break;
+            }
+            case SampClient.PHASE_CONNECTED:
+                setSampStatus("Connecting... server accepted, waiting for player init");
+                break;
+            case SampClient.PHASE_PLAYER_INIT: {
+                setSampStatus("Player init received. Starting game...");
+                if (!launching) {
+                    startGame();
+                    if (!launching) {
+                        SampClient.disconnect();
+                        sampLastPhase = SampClient.PHASE_IDLE;
+                        setSampStatus("Not started: check the game folder and storage access first");
+                    }
+                }
+                break;
+            }
+            case SampClient.PHASE_FAILED: {
+                String failure = SampClient.failure();
+                if (failure == null || failure.isEmpty())
+                    failure = "Unknown error";
+                setSampStatus("Connection failed: " + failure);
+                break;
+            }
+            case SampClient.PHASE_CLOSED:
+                setSampStatus("Disconnected");
+                break;
+            default:
+                break;
+        }
+    }
+
     private void connectSamp() {
-        String host = sampHostInput != null ? sampHostInput.getText().toString().trim() : "";
+        String hostRaw = sampHostInput != null ? sampHostInput.getText().toString().trim() : "";
         String portText = sampPortInput != null ? sampPortInput.getText().toString().trim() : "";
         String nick = sampNickInput != null ? sampNickInput.getText().toString().trim() : "";
-        int port = LauncherSettings.DEFAULT_SAMP_PORT;
-        if (!portText.isEmpty()) {
-            try {
-                port = Integer.parseInt(portText);
-            } catch (NumberFormatException e) {
-                port = -1;
-            }
-        }
-        if (host.isEmpty()) {
-            showSampStatus("Enter the server IP or host");
+        if (hostRaw.isEmpty()) {
+            setSampStatus("Enter the server IP or host");
             return;
         }
-        if (port <= 0 || port > 65535) {
-            showSampStatus("Port must be 1 to 65535");
+        String host = hostRaw;
+        int port = LauncherSettings.DEFAULT_SAMP_PORT;
+        boolean portFromHostField = false;
+        int colon = hostRaw.lastIndexOf(':');
+        if (colon > 0 && hostRaw.indexOf(':') == colon) {
+            String hostPart = hostRaw.substring(0, colon).trim();
+            String portPart = hostRaw.substring(colon + 1).trim();
+            int parsed = parsePort(portPart, -1);
+            if (hostPart.isEmpty() || parsed <= 0) {
+                setSampStatus("Bad host:port. Example: 1.2.3.4:7777");
+                return;
+            }
+            host = hostPart;
+            port = parsed;
+            portFromHostField = true;
+        }
+        if (!portFromHostField) {
+            port = parsePort(portText, LauncherSettings.DEFAULT_SAMP_PORT);
+            if (port <= 0) {
+                setSampStatus("Port must be 1 to 65535");
+                return;
+            }
+        }
+        if (!isValidHost(host)) {
+            setSampStatus("Host must be an IPv4 address or a hostname");
             return;
         }
         if (nick.isEmpty()) {
-            showSampStatus("Nickname is empty");
+            setSampStatus("Nickname is empty");
             return;
         }
         if (nick.length() > 24)
             nick = nick.substring(0, 24);
-        String status = "Connecting to " + host + ":" + port;
+        if (!accessGranted) {
+            updateStatus();
+            showStorageDialog();
+            setSampStatus("Not started: storage access needed");
+            return;
+        }
+        if (!gameFilesPresent(currentDir())) {
+            updateStatus();
+            showFilesDialog(currentDir());
+            setSampStatus("Not started: game files not found");
+            return;
+        }
+        // Show the cleaned values back in the fields.
+        if (sampHostInput != null)
+            sampHostInput.setText(host);
+        if (sampPortInput != null)
+            sampPortInput.setText(String.valueOf(port));
+        if (sampNickInput != null)
+            sampNickInput.setText(nick);
         prefs.edit()
                 .putString(LauncherSettings.KEY_SAMP_HOST, host)
                 .putInt(LauncherSettings.KEY_SAMP_PORT, port)
                 .putString(LauncherSettings.KEY_SAMP_NICK, nick)
-                .putString(LauncherSettings.KEY_SAMP_STATUS, status)
                 .apply();
-        showSampStatus(status);
-        startGame();
-        if (!launching) {
-            String message = "Not started: check the game folder and storage access first";
-            prefs.edit().putString(LauncherSettings.KEY_SAMP_STATUS, message).apply();
-            showSampStatus(message);
-        }
+        sampLastPhase = -1;
+        setSampStatus("Connecting to " + host + ":" + port + "...");
+        SampClient.connect(host, port, nick);
     }
 
     private void buildCommunityRight(LinearLayout content) {

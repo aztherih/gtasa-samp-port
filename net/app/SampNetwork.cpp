@@ -17,9 +17,12 @@
 #include "samp/proto/samp_auth.hpp"
 #include "samp/proto/sha1.hpp"
 
+#include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -67,6 +70,32 @@ std::string auth_response(const std::string &challenge)
     return std::string(text);
 }
 
+std::string trim_text(const std::string &value)
+{
+    size_t begin = 0;
+    size_t end = value.size();
+    while (begin < end && std::isspace(static_cast<unsigned char>(value[begin])))
+        ++begin;
+    while (end > begin && std::isspace(static_cast<unsigned char>(value[end - 1])))
+        --end;
+    return value.substr(begin, end - begin);
+}
+
+bool parse_port(const std::string &text, std::uint16_t &out)
+{
+    if (text.empty())
+        return false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(text[i])))
+            return false;
+    }
+    long value = std::strtol(text.c_str(), nullptr, 10);
+    if (value <= 0 || value > 65535)
+        return false;
+    out = static_cast<std::uint16_t>(value);
+    return true;
+}
+
 std::string read_text(const unsigned char *data, int bytes, int offset, int length)
 {
     if (offset < 0 || length <= 0 || offset + length > bytes)
@@ -75,6 +104,21 @@ std::string read_text(const unsigned char *data, int bytes, int offset, int leng
 }
 
 }  // namespace
+
+std::string SampNetwork::failureText() const
+{
+    std::lock_guard<std::mutex> lock(statusMutex_);
+    return failure_;
+}
+
+void SampNetwork::setFailure(const std::string &text)
+{
+    {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        failure_ = text;
+    }
+    phase_.store(Failed, std::memory_order_release);
+}
 
 SampNetwork::SampNetwork() = default;
 
@@ -118,10 +162,47 @@ bool SampNetwork::connect(const std::string &host, std::uint16_t port,
                           const std::string &nickname, const std::string &serial,
                           const std::string &version)
 {
-    if (running_.load(std::memory_order_acquire))
+    // Log the raw values before any cleanup, so a bad input is visible in logcat.
+    log("SampNetwork::connect raw host='%s' port=%u nickname='%s' serial_len=%u version='%s'",
+        host.c_str(), static_cast<unsigned>(port), nickname.c_str(),
+        static_cast<unsigned>(serial.size()), version.c_str());
+
+    if (running_.load(std::memory_order_acquire)) {
+        log("SampNetwork::connect rejected: a connection is already running");
         return false;
-    if (host.empty() || port == 0 || nickname.empty())
+    }
+
+    // Clean the input: trim spaces, split host:port typed in the host field,
+    // and use the default port 7777 when the port is empty.
+    std::string cleanHost = trim_text(host);
+    std::string cleanNick = trim_text(nickname);
+    std::uint16_t cleanPort = port;
+    size_t colon = cleanHost.rfind(':');
+    if (colon != std::string::npos && cleanHost.find(':') == colon) {
+        std::string hostPart = trim_text(cleanHost.substr(0, colon));
+        std::string portPart = trim_text(cleanHost.substr(colon + 1));
+        std::uint16_t parsed = 0;
+        if (!hostPart.empty() && parse_port(portPart, parsed)) {
+            cleanHost = hostPart;
+            cleanPort = parsed;
+        }
+    }
+    if (cleanPort == 0)
+        cleanPort = 7777;
+    if (cleanHost.empty() || cleanNick.empty()) {
+        std::string reason = "Connection failed: enter host and nickname";
+        log("SampNetwork::connect rejected: empty host or nickname (host='%s' nickname='%s')",
+            cleanHost.c_str(), cleanNick.c_str());
+        setFailure(reason);
+        Event event;
+        event.type = Event::ConnectionFailed;
+        event.reason = -4;
+        event.text = reason;
+        pushEvent(event);
         return false;
+    }
+    log("SampNetwork::connect clean host='%s' port=%u nickname='%s'", cleanHost.c_str(),
+        static_cast<unsigned>(cleanPort), cleanNick.c_str());
 
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
@@ -131,12 +212,18 @@ bool SampNetwork::connect(const std::string &host, std::uint16_t port,
         std::lock_guard<std::mutex> lock(sendMutex_);
         outgoingChat_.clear();
     }
+    {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        failure_.clear();
+    }
     connected_.store(false);
     playerInit_.store(false);
     chatSent_.store(0);
     stop_.store(false);
+    phase_.store(Connecting, std::memory_order_release);
     running_.store(true);
-    thread_ = std::thread(&SampNetwork::threadMain, this, host, port, nickname, serial, version);
+    thread_ = std::thread(&SampNetwork::threadMain, this, cleanHost, cleanPort, cleanNick, serial,
+                          version);
     return true;
 }
 
@@ -151,6 +238,7 @@ void SampNetwork::disconnect()
     }
     running_.store(false);
     connected_.store(false);
+    phase_.store(Idle, std::memory_order_release);
 }
 
 bool SampNetwork::sendChat(const std::string &text)
@@ -170,29 +258,42 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
         static_cast<unsigned>(serial.size()), version.c_str());
 
     // Resolve the IPv4 address on the network thread, not on the UI thread.
-    struct addrinfo hints;
-    std::memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_DGRAM;
-    struct addrinfo *result = nullptr;
-    int rc = getaddrinfo(host.c_str(), nullptr, &hints, &result);
-    if (rc != 0 || result == nullptr) {
-        log("Connection failed: cannot resolve IPv4 host '%s' (%s)", host.c_str(),
-            rc != 0 ? gai_strerror(rc) : "no result");
-        Event event;
-        event.type = Event::ConnectionFailed;
-        event.reason = -1;
-        event.text = "Cannot resolve host";
-        pushEvent(event);
-        running_.store(false);
-        return;
-    }
+    // A numeric IPv4 address needs no DNS lookup: parse it directly.
     char ip[INET_ADDRSTRLEN];
     ip[0] = 0;
-    inet_ntop(AF_INET, &reinterpret_cast<struct sockaddr_in *>(result->ai_addr)->sin_addr,
-              ip, sizeof(ip));
-    freeaddrinfo(result);
-    log("resolved %s -> %s", host.c_str(), ip);
+    struct in_addr numeric;
+    if (inet_pton(AF_INET, host.c_str(), &numeric) == 1) {
+        inet_ntop(AF_INET, &numeric, ip, sizeof(ip));
+        log("host '%s' is numeric IPv4, skipping DNS -> %s", host.c_str(), ip);
+    } else {
+        struct addrinfo hints;
+        std::memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        struct addrinfo *result = nullptr;
+        errno = 0;
+        int rc = getaddrinfo(host.c_str(), nullptr, &hints, &result);
+        int savedErrno = errno;
+        if (rc != 0 || result == nullptr) {
+            const char *gaiText = rc != 0 ? gai_strerror(rc) : "no result";
+            log("Connection failed: cannot resolve IPv4 host '%s' getaddrinfo=%d (%s) errno=%d (%s)",
+                host.c_str(), rc, gaiText, savedErrno, std::strerror(savedErrno));
+            std::string reason = "Cannot resolve host '" + host +
+                                 "' (getaddrinfo " + std::to_string(rc) + ": " + gaiText + ")";
+            setFailure(reason);
+            Event event;
+            event.type = Event::ConnectionFailed;
+            event.reason = -1;
+            event.text = "Cannot resolve host (code " + std::to_string(rc) + ")";
+            pushEvent(event);
+            running_.store(false);
+            return;
+        }
+        inet_ntop(AF_INET, &reinterpret_cast<struct sockaddr_in *>(result->ai_addr)->sin_addr,
+                  ip, sizeof(ip));
+        freeaddrinfo(result);
+        log("resolved host '%s' -> %s", host.c_str(), ip);
+    }
 
     SocketLayer::Instance()->SetDatagramPort(port);
 
@@ -207,10 +308,12 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
             g_active->log("RX RPC %d ConnectionRejected bytes=%d reason=%d",
                           kRpcConnectionRejected, bytes, reason);
             g_active->log("Connection rejected reason=%d", reason);
+            std::string rejectText = "Connection rejected (reason " + std::to_string(reason) + ")";
+            g_active->setFailure(rejectText);
             Event event;
             event.type = Event::ConnectionFailed;
             event.reason = reason;
-            event.text = "Connection rejected";
+            event.text = rejectText;
             g_active->connected_.store(false);
             g_active->pushEvent(event);
             g_active->stop_.store(true);
@@ -223,6 +326,7 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
                           params->numberOfBitsOfData);
             g_active->log("Connection accepted: PlayerInit received");
             g_active->playerInit_.store(true, std::memory_order_release);
+            g_active->phase_.store(PlayerInit, std::memory_order_release);
             Event event;
             event.type = Event::PlayerInit;
             g_active->pushEvent(event);
@@ -288,7 +392,10 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
     bool initiated = client.Connect(ip, port, 0, 0, 2);
     log("TX packet 11 ID_CONNECTION_REQUEST bytes=1 result=%s", initiated ? "ok" : "fail");
     if (!initiated) {
-        log("Connection failed: Connect() rejected the request");
+        log("Connection failed: Connect() rejected the request (host=%s ip=%s port=%u)",
+            host.c_str(), ip, static_cast<unsigned>(port));
+        const std::string reason = "Connect failed (RakClient rejected the request)";
+        setFailure(reason);
         Event event;
         event.type = Event::ConnectionFailed;
         event.reason = -2;
@@ -309,7 +416,9 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start)
                 .count());
         if (!wasConnected && elapsed > kConnectTimeoutMs) {
-            log("Connection failed: timeout after %d ms", kConnectTimeoutMs);
+            log("Connection failed: timeout after %d ms host=%s ip=%s port=%u", kConnectTimeoutMs,
+                host.c_str(), ip, static_cast<unsigned>(port));
+            setFailure("Connection timed out after 20 s");
             Event event;
             event.type = Event::ConnectionFailed;
             event.reason = -3;
@@ -400,6 +509,7 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
                     sentJoin = true;
                     wasConnected = true;
                     connected_.store(true, std::memory_order_release);
+                    phase_.store(Connected, std::memory_order_release);
                     log("Connection accepted by server %s:%u nickname='%s' server version='%s'",
                         ip, static_cast<unsigned>(serverPort), nickname.c_str(), version.c_str());
                     Event event;
@@ -417,6 +527,7 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
                     id == ID_CONNECTION_BANNED ? "CONNECTION_BANNED" :
                     id == ID_INVALID_PASSWORD ? "INVALID_PASSWORD" : "MODIFIED_PACKET";
                 log("Connection rejected: %s (packet %u)", reason, id);
+                setFailure(reason);
                 Event event;
                 event.type = Event::ConnectionFailed;
                 event.reason = static_cast<int>(id);
@@ -434,6 +545,7 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
                 event.text = id == ID_DISCONNECTION_NOTIFICATION ? "Disconnected by server"
                                                                  : "Connection lost";
                 connected_.store(false);
+                phase_.store(Closed, std::memory_order_release);
                 pushEvent(event);
                 finished = true;
             }
@@ -456,6 +568,8 @@ void SampNetwork::threadMain(std::string host, std::uint16_t port, std::string n
         event.text = "Disconnected";
         pushEvent(event);
     }
+    if (phase_.load(std::memory_order_acquire) == Connecting)
+        setFailure("Connection ended before the server answered");
     connected_.store(false);
     running_.store(false);
 }

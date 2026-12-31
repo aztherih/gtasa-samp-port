@@ -45,7 +45,7 @@ int main(int argc, char **argv)
     bool sawPlayerInit = false;
     bool sentChat = false;
     bool failed = false;
-    const char *failure = "timeout";
+    std::string failure = "timeout";
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 
     while (std::chrono::steady_clock::now() < deadline) {
@@ -71,8 +71,8 @@ int main(int argc, char **argv)
                 break;
             case SampNetwork::Event::ConnectionFailed:
                 failed = true;
-                failure = event.text.empty() ? "connection failed" : event.text.c_str();
-                std::printf("sampjoin: ConnectionFailed (%s)\n", failure);
+                failure = event.text.empty() ? std::string("connection failed") : event.text;
+                std::printf("sampjoin: ConnectionFailed (%s)\n", failure.c_str());
                 break;
             case SampNetwork::Event::Disconnected:
                 std::printf("sampjoin: Disconnected (%s)\n", event.text.c_str());
@@ -92,7 +92,7 @@ int main(int argc, char **argv)
 
     network.disconnect();
     if (failed)
-        std::printf("sampjoin: RESULT: FAILED (%s)\n", failure);
+        std::printf("sampjoin: RESULT: FAILED (%s)\n", failure.c_str());
     else if (!sawConnected)
         std::printf("sampjoin: RESULT: FAILED (not connected)\n");
     else if (!sawPlayerInit)

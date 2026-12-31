@@ -224,13 +224,10 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
         if (mLayout != null && cheatsEnabled)
             cheatMenu = new CheatMenu(this, (RelativeLayout) mLayout, fpsView != null);
 
-        String sampHost = prefs.getString(LauncherSettings.KEY_SAMP_HOST, "");
-        int sampPort = prefs.getInt(LauncherSettings.KEY_SAMP_PORT,
-                LauncherSettings.DEFAULT_SAMP_PORT);
-        String sampNick = prefs.getString(LauncherSettings.KEY_SAMP_NICK, "Player");
-        buildSampOverlay(sampHost != null && !sampHost.trim().isEmpty());
-        if (sampHost != null && !sampHost.trim().isEmpty())
-            nativeSampConnect(sampHost.trim(), sampPort, sampNick);
+        // The launcher owns the connection: it connects first and starts the game
+        // only after PlayerInit arrives. Here we only show the chat overlay when a
+        // SA-MP session exists. Plain singleplayer never connects.
+        buildSampOverlay(SampClient.phase() != SampClient.PHASE_IDLE);
         sampHandler.post(sampPollTick);
     }
 
@@ -311,12 +308,12 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
         String text = sampChatInput.getText().toString().trim();
         if (text.isEmpty())
             return;
-        nativeSampSendChat(text);
+        SampClient.sendChat(text);
         sampChatInput.setText("");
     }
 
     private void pollSampNetwork() {
-        String status = nativeSampStatus();
+        String status = SampClient.status();
         if (status != null && !status.equals(sampStatusText)) {
             sampStatusText = status;
             if (sampStatusView != null)
@@ -327,7 +324,7 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
         String line;
         boolean changed = false;
         int taken = 0;
-        while (taken < 8 && (line = nativeSampTakeChat()) != null) {
+        while (taken < 8 && (line = SampClient.takeChat()) != null) {
             taken++;
             sampChatHistory.add(line);
             while (sampChatHistory.size() > 5)
@@ -538,7 +535,7 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
     @Override
     protected void onDestroy() {
         sampHandler.removeCallbacks(sampPollTick);
-        nativeSampDisconnect();
+        SampClient.disconnect();
         stopGyro();
         if (recorder != null)
             recorder.stopForPause();
@@ -863,16 +860,6 @@ public class GameActivity extends SDLActivity implements SensorEventListener, Sc
     static native void nativeSetCheatsEnabled(boolean enabled);
 
     static native void nativeCheatCommand(int command, int arg);
-
-    private static native void nativeSampConnect(String host, int port, String nickname);
-
-    private static native void nativeSampDisconnect();
-
-    private static native void nativeSampSendChat(String text);
-
-    private static native String nativeSampStatus();
-
-    private static native String nativeSampTakeChat();
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {

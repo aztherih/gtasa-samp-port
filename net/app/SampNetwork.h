@@ -14,6 +14,17 @@
 
 class SampNetwork {
 public:
+    // Connection phase, updated by the network thread and safe to poll from any
+    // thread (the launcher polls it before the game starts).
+    enum Phase {
+        Idle = 0,
+        Connecting = 1,
+        Connected = 2,
+        PlayerInit = 3,
+        Failed = 4,
+        Closed = 5,
+    };
+
     struct Event {
         enum Type {
             Connected,
@@ -63,10 +74,17 @@ public:
 
     bool isRunning() const { return running_.load(std::memory_order_acquire); }
 
+    // Current connection phase (Phase enum).
+    int phase() const { return phase_.load(std::memory_order_acquire); }
+
+    // Last failure text, empty when there was no failure.
+    std::string failureText() const;
+
 private:
     void threadMain(std::string host, std::uint16_t port, std::string nickname,
                     std::string serial, std::string version);
     void pushEvent(Event event);
+    void setFailure(const std::string &text);
     void log(const char *format, ...) const;
 
     std::thread thread_;
@@ -75,6 +93,10 @@ private:
     std::atomic<bool> playerInit_{false};
     std::atomic<int> chatSent_{0};
     std::atomic<bool> stop_{false};
+    std::atomic<int> phase_{Idle};
+
+    mutable std::mutex statusMutex_;
+    std::string failure_;
 
     std::mutex queueMutex_;
     std::deque<Event> queue_;
