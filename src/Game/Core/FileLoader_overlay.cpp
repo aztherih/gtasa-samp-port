@@ -1,4 +1,5 @@
 #include "FileLoader.h"
+#include "debug_trace.h"
 #if defined(GTA_FIXES)
 #include <string>
 #include <vector>
@@ -1112,6 +1113,13 @@ bool CFileLoader::LoadCollisionFileFirstTime(uint8 *pBuffer, uint32 size, uint8 
             if (pModel->DoesItOwnTheColModel())
             {
                 CColModel *pColModel = new CColModel;
+                if (pColModel == NULL)
+                {
+                    GTASA_TRACEF("collision", "CColModel pool full, skipped model %d (%s)", index, colModelName);
+                    pBuffer += tag.size - COL_FILE_HEADER_SIZE;
+                    size -= tag.size - COL_FILE_HEADER_SIZE;
+                    continue;
+                }
 
                 switch (iCollType)
                 {
@@ -2915,6 +2923,7 @@ static bool SampFileExists(const char *pName)
 
 void CFileLoader::LoadLevel(const char *pDatFilename)
 {
+    GTASA_TRACEF("load", "LoadLevel(%s) start", pDatFilename ? pDatFilename : "?");
     s_native fd;
     char *pLine;
     char filename[64];
@@ -2956,6 +2965,7 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
             CStreaming::AddImageToList("SAMP\\SAMPCOL.IMG", true);
         if (SampFileExists("SAMP\\SAMP.IDE"))
             LoadObjectTypes("SAMP\\SAMP.IDE");
+        GTASA_TRACE("load", "SA-MP extra data loaded (txds, imgs, SAMP.IDE)");
     }
 #endif
 
@@ -3021,10 +3031,13 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
                 LoadingScreenLoadingFile("Setup vehicle info data");
                 CVehicleModelInfo::SetupCommonData();
                 LoadingScreenLoadingFile("Streaming Init");
+                GTASA_TRACE("load", "CStreaming::Init (first IPL)");
                 CStreaming::Init();
                 CLoadingScreen::NewChunkLoaded();
                 LoadingScreenLoadingFile("Collision");
+                GTASA_TRACE("load", "CColStore::LoadAllBoundingBoxes start");
                 CColStore::LoadAllBoundingBoxes();
+                GTASA_TRACE("load", "CColStore::LoadAllBoundingBoxes done");
 
                 for (int32 i = 0; i < NUM_MODEL_INFOS; i++)
                 {
@@ -3050,8 +3063,10 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
 #if defined(GTA_PORT)
     if (sampMode && startedLoadingIPLs && SampFileExists("SAMP\\SAMP.IPL"))
     {
+        GTASA_TRACE("load", "LoadScene(SAMP\\SAMP.IPL) start");
         LoadingScreenLoadingFile("SAMP\\SAMP.IPL");
         LoadScene("SAMP\\SAMP.IPL");
+        GTASA_TRACE("load", "LoadScene(SAMP\\SAMP.IPL) done");
     }
 #endif
 
@@ -3059,9 +3074,12 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
 
     if (startedLoadingIPLs)
     {
+        GTASA_TRACE("load", "IPL post-process start");
         CIplStore::LoadAllRemainingIpls();
         CColStore::BoundingBoxesPostProcess();
         CTrain::InitTrains();
         CColStore::RemoveAllCollision();
+        GTASA_TRACE("load", "IPL post-process done");
     }
+    GTASA_TRACEF("load", "LoadLevel(%s) done", pDatFilename ? pDatFilename : "?");
 }

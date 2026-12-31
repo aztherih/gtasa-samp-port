@@ -272,6 +272,18 @@ struct PortSelectionDialog
 // window's pixels as a binary PPM written there before that
 bool PortWindowSelectionDialog(PortSelectionDialog *dialog);
 
+// ---- debug trace and crash symbols (debug_trace.cpp, crash_report.cpp) ----
+//
+// Named checkpoints kept in a fixed ring buffer; the crash report prints the
+// last ones, so the loading or spawn step that failed is named even when the
+// fault is deep inside a helper. $GTASA_PORT_TRACE also prints each step at once.
+extern "C" void PortDebugTrace(const char *stage, const char *detail);
+extern "C" void PortDebugTracef(const char *stage, const char *format, ...);
+extern "C" void PortDebugPoolFull(int size);
+// Last trace entries as text (oldest first, ending in a newline); returns the
+// length written, or the length that would have been written if cut.
+extern "C" int PortDebugTraceDump(char *out, int cap);
+
 // ---- movies: osw.cpp's player (osw_linux.cpp) on DirectShow's subset (include/prerelease/dshow.h), which
 // movie/dshow_ffmpeg.cpp implements on FFmpeg, or stubs/movie_null.cpp's makes no graph ----
 

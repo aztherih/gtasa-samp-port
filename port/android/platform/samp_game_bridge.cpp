@@ -7,6 +7,7 @@
 
 #include "samp_spawn_info.h"
 
+#include "Core/debug_trace.h"
 #include "Core/World.h"
 #include "Core/player.h"
 #include "Core/Pad.h"
@@ -33,7 +34,12 @@ extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info)
     if (!info)
         return 0;
     if (!SampReadyForSpawn())
+    {
+        GTASA_TRACE("samp", "spawn waiting: world not loaded yet");
         return 0;
+    }
+    GTASA_TRACEF("samp", "spawn player: model=%d team=%d pos=%.1f %.1f %.1f", info->model, info->team,
+                 info->x, info->y, info->z);
 
     CTheScripts::bDisplayHud = true;
     FrontEndMenuManager.m_PrefsDisplayHud = true;
@@ -46,10 +52,15 @@ extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info)
                                                 STRFLAG_PRIORITY_LOAD);
             CStreaming::LoadAllRequestedModels(true);
         }
+        GTASA_TRACE("samp", "SetupPlayerPed(0) start");
         CPlayerPed::SetupPlayerPed(0);
         ped = FindPlayerPed();
         if (!ped)
+        {
+            GTASA_TRACE("samp", "spawn failed: SetupPlayerPed gave no ped");
             return 0;
+        }
+        GTASA_TRACE("samp", "SetupPlayerPed(0) done");
         ped->SetCharCreatedBy(MISSION_CHAR);
     }
 
@@ -71,7 +82,9 @@ extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info)
         CStreaming::LoadAllRequestedModels(true);
     }
 
+    GTASA_TRACEF("samp", "SetModelIndex(%d) start", model);
     ped->SetModelIndex(model);
+    GTASA_TRACEF("samp", "SetModelIndex(%d) done", model);
     ped->ClearWeapons();
     for (int i = 0; i < 3; ++i) {
         int weapon = info->weapons[i];
@@ -82,7 +95,9 @@ extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info)
     }
 
     CVector pos(info->x, info->y, info->z);
+    GTASA_TRACE("samp", "CStreaming::LoadScene(pos) start");
     CStreaming::LoadScene(pos);
+    GTASA_TRACE("samp", "CStreaming::LoadScene(pos) done");
 
     ped->Teleport(pos, false);
     float heading = info->rotation * 3.14159265f / 180.0f;
@@ -107,5 +122,6 @@ extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info)
     fprintf(stderr,
             "samp: spawned local player model=%d team=%d at %.2f %.2f %.2f rot=%.2f\n",
             model, info->team, info->x, info->y, info->z, info->rotation);
+    GTASA_TRACEF("samp", "spawn completed: model=%d pos=%.1f %.1f %.1f", model, info->x, info->y, info->z);
     return 1;
 }

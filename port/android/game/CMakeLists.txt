@@ -182,6 +182,7 @@ set(PLATFORM_SOURCES
     ${PORT_LINUX}/platform/diagnostics.cpp
     ${PORT_LINUX}/platform/hang_watchdog.cpp
     ${PORT_LINUX}/platform/crash_report.cpp
+    ${PORT_LINUX}/platform/debug_trace.cpp
     ${PORT_LINUX}/platform/modloader.cpp
     ${PORT_LINUX}/platform/asi_loader.cpp
     ${PORT_LINUX}/platform/mission_tools.cpp

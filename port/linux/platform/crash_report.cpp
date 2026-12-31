@@ -38,6 +38,12 @@ extern "C" void PortLogDirect(const char *text, int length);
 #endif
 
 #if defined(__linux__)
+#include <cxxabi.h>
+#include <elf.h>
+#include <link.h>
+#endif
+
+#if defined(__linux__)
 
 namespace {
 
@@ -75,6 +81,219 @@ char deviceInfo[8192];
 int deviceInfoLength;
 char crashLogPath[512];
 int crashLogFd = -1;
+
+// ---- symbol table of the module that holds this file (loaded at start-up) ----
+// The crash report resolves each frame to its function name in-process, by
+// reading the module's own .dynsym from memory (its ELF program headers and
+// dynamic section are reachable through dl_iterate_phdr; the build keeps the
+// function names in .dynsym). No file on disk, no addr2line.
+
+struct DebugSymbol
+{
+    uintptr_t addr;  // offset from the module's load address (st_value)
+    const char *name;
+};
+
+DebugSymbol *debugSymbols;
+int debugSymbolCount;
+uintptr_t debugSymbolBase;
+uintptr_t debugSymbolMax;
+
+#if defined(__LP64__) || defined(_WIN64)
+#define ELF_SYM_TYPE ELF64_ST_TYPE
+typedef Elf64_Sym PortSym;
+typedef Elf64_Phdr PortPhdr;
+typedef Elf64_Dyn PortDyn;
+#else
+#define ELF_SYM_TYPE ELF32_ST_TYPE
+typedef Elf32_Sym PortSym;
+typedef Elf32_Phdr PortPhdr;
+typedef Elf32_Dyn PortDyn;
+#endif
+
+uintptr_t RelocatePtr(uintptr_t base, uintptr_t value)
+{
+    if (value == 0)
+        return 0;
+    return value < base ? base + value : value;
+}
+
+int SortDebugSymbol(const void *a, const void *b)
+{
+    const DebugSymbol *sa = (const DebugSymbol *)a;
+    const DebugSymbol *sb = (const DebugSymbol *)b;
+    if (sa->addr < sb->addr)
+        return -1;
+    if (sa->addr > sb->addr)
+        return 1;
+    return 0;
+}
+
+int LoadSymbolsFromModule(struct dl_phdr_info *info, size_t size, void *data)
+{
+    (void)size;
+    (void)data;
+    uintptr_t base = (uintptr_t)info->dlpi_addr;
+    const PortPhdr *phdr = (const PortPhdr *)info->dlpi_phdr;
+    const PortPhdr *dynamic = NULL;
+    uintptr_t target = (uintptr_t)&PortCrashPrepare;
+    bool contains = false;
+    uintptr_t minAddr = (uintptr_t)-1, maxAddr = 0;
+
+    for (int i = 0; i < info->dlpi_phnum; i++)
+    {
+        if (phdr[i].p_type == PT_LOAD)
+        {
+            uintptr_t start = base + (uintptr_t)phdr[i].p_vaddr;
+            uintptr_t end = start + (uintptr_t)phdr[i].p_memsz;
+            if (target >= start && target < end)
+                contains = true;
+            if (start < minAddr)
+                minAddr = start;
+            if (end > maxAddr)
+                maxAddr = end;
+        }
+        else if (phdr[i].p_type == PT_DYNAMIC)
+            dynamic = &phdr[i];
+    }
+    if (!contains || !dynamic)
+        return 0;
+
+    uintptr_t symtabPtr = 0, strtabPtr = 0, hashPtr = 0, gnuHashPtr = 0;
+    size_t strsz = 0;
+    const PortDyn *dyn = (const PortDyn *)(base + (uintptr_t)dynamic->p_vaddr);
+    for (; dyn->d_tag != DT_NULL; dyn++)
+    {
+        switch (dyn->d_tag)
+        {
+        case DT_SYMTAB: symtabPtr = (uintptr_t)dyn->d_un.d_ptr; break;
+        case DT_STRTAB: strtabPtr = (uintptr_t)dyn->d_un.d_ptr; break;
+        case DT_STRSZ: strsz = (size_t)dyn->d_un.d_val; break;
+        case DT_HASH: hashPtr = (uintptr_t)dyn->d_un.d_ptr; break;
+        case DT_GNU_HASH: gnuHashPtr = (uintptr_t)dyn->d_un.d_ptr; break;
+        }
+    }
+
+    const PortSym *symbols = (const PortSym *)RelocatePtr(base, symtabPtr);
+    const char *strings = (const char *)RelocatePtr(base, strtabPtr);
+    uint32_t symbolCount = 0;
+    if (hashPtr)
+    {
+        const uint32_t *hash = (const uint32_t *)RelocatePtr(base, hashPtr);
+        symbolCount = hash[1];  // nchain
+    }
+    else if (gnuHashPtr)
+    {
+        const uint32_t *hash = (const uint32_t *)RelocatePtr(base, gnuHashPtr);
+        uint32_t nbuckets = hash[0], symoffset = hash[1], bloomSize = hash[2];
+        const uint32_t *buckets = hash + 4 + bloomSize * (uint32_t)(sizeof(uintptr_t) / 4);
+        const uint32_t *chains = buckets + nbuckets;
+        uint32_t maxIndex = 0;
+        for (uint32_t i = 0; i < nbuckets; i++)
+        {
+            if (buckets[i] > maxIndex)
+                maxIndex = buckets[i];
+        }
+        if (maxIndex < symoffset)
+            symbolCount = symoffset;
+        else
+        {
+            uint32_t i = maxIndex;
+            while ((chains[i - symoffset] & 1u) == 0)
+                i++;
+            symbolCount = i + 1;
+        }
+    }
+    if (!symbols || !strings || symbolCount == 0 || symbolCount > 200000)
+        return 0;
+
+    DebugSymbol *table = (DebugSymbol *)malloc(sizeof(DebugSymbol) * symbolCount);
+    if (!table)
+        return 0;
+    int count = 0;
+    for (uint32_t i = 0; i < symbolCount; i++)
+    {
+        if (symbols[i].st_value == 0)
+            continue;
+        if (ELF_SYM_TYPE(symbols[i].st_info) != STT_FUNC)
+            continue;
+        if (strsz && symbols[i].st_name >= strsz)
+            continue;
+        const char *name = strings + symbols[i].st_name;
+        if (!name[0])
+            continue;
+        const char *finalName = name;
+        char *demangled = NULL;
+        if (name[0] == '_' && name[1] == 'Z')
+        {
+            int status = 0;
+            demangled = abi::__cxa_demangle(name, NULL, NULL, &status);
+            if (demangled && status == 0)
+                finalName = demangled;
+        }
+        size_t length = strlen(finalName);
+        if (length > 180)
+            length = 180;
+        char *copy = (char *)malloc(length + 1);
+        if (copy)
+        {
+            memcpy(copy, finalName, length);
+            copy[length] = 0;
+            table[count].addr = (uintptr_t)symbols[i].st_value;
+            table[count].name = copy;
+            count++;
+        }
+        if (demangled)
+            free(demangled);
+    }
+    if (count <= 0)
+    {
+        free(table);
+        return 0;
+    }
+    qsort(table, (size_t)count, sizeof(DebugSymbol), SortDebugSymbol);
+    debugSymbols = table;
+    debugSymbolCount = count;
+    debugSymbolBase = base;
+    debugSymbolMax = maxAddr - minAddr;
+    return 1;
+}
+
+void LoadDebugSymbols()
+{
+    if (debugSymbols)
+        return;
+    dl_iterate_phdr(LoadSymbolsFromModule, NULL);
+}
+
+const char *ResolveDebugSymbol(uintptr_t address, uintptr_t *offsetOut)
+{
+    if (!debugSymbols || debugSymbolCount <= 0 || address < debugSymbolBase)
+        return NULL;
+    uintptr_t relative = address - debugSymbolBase;
+    if (relative >= debugSymbolMax)
+        return NULL;
+    int low = 0, high = debugSymbolCount - 1, best = -1;
+    while (low <= high)
+    {
+        int mid = (low + high) / 2;
+        if (debugSymbols[mid].addr <= relative)
+        {
+            best = mid;
+            low = mid + 1;
+        }
+        else
+            high = mid - 1;
+    }
+    if (best < 0)
+        return NULL;
+    uintptr_t offset = relative - debugSymbols[best].addr;
+    if (offset > 0x100000)
+        return NULL;
+    if (offsetOut)
+        *offsetOut = offset;
+    return debugSymbols[best].name;
+}
 
 void CopyText(char *dst, int cap, const char *src)
 {
@@ -776,6 +995,12 @@ void PortCrashReport(int signal, siginfo_t *info, void *context, const char *det
         Printf("when: unix %lld, monotonic %lld.%03lld s\n", (long long)time(NULL), (long long)now.tv_sec,
                (long long)(now.tv_nsec / 1000000));
     PrintDetails(details);
+    {
+        char traceText[4096];
+        int traceLength = PortDebugTraceDump(traceText, (int)sizeof(traceText));
+        if (traceLength > 0)
+            Append(traceText, traceLength < (int)sizeof(traceText) ? traceLength : (int)sizeof(traceText) - 1);
+    }
     Printf("--- device and hardware ---\n");
     if (deviceInfoLength)
         Append(deviceInfo, deviceInfoLength);
@@ -793,17 +1018,23 @@ void PortCrashReport(int signal, siginfo_t *info, void *context, const char *det
     for (int i = 0; i < frameCount; i++)
     {
         const ExecMapping *mapping = FindExec(frames[i]);
+        uintptr_t symbolOffset = 0;
+        const char *symbol = ResolveDebugSymbol(frames[i], &symbolOffset);
+        char symbolText[256];
+        symbolText[0] = 0;
+        if (symbol)
+            snprintf(symbolText, sizeof(symbolText), "  = %s+0x%llx", symbol, (unsigned long long)symbolOffset);
         if (mapping)
         {
             uintptr_t base = mapping->start - mapping->offset;
             uintptr_t offset = frames[i] - base;
-            Printf("  #%02d%s 0x%llx %s+0x%llx (base 0x%llx, file offset 0x%llx)\n", i,
+            Printf("  #%02d%s 0x%llx %s+0x%llx (base 0x%llx, file offset 0x%llx)%s\n", i,
                    uncertain[i] ? "?" : " ", (unsigned long long)frames[i], PathText(mapping->path),
-                   (unsigned long long)offset, (unsigned long long)base, (unsigned long long)offset);
+                   (unsigned long long)offset, (unsigned long long)base, (unsigned long long)offset, symbolText);
         }
         else
-            Printf("  #%02d%s 0x%llx (not in an executable mapping)\n", i, uncertain[i] ? "?" : " ",
-                   (unsigned long long)frames[i]);
+            Printf("  #%02d%s 0x%llx (not in an executable mapping)%s\n", i, uncertain[i] ? "?" : " ",
+                   (unsigned long long)frames[i], symbolText);
     }
     Printf("executable mappings (%d%s):\n", execMappingCount,
            execMappingCount == MAX_EXEC_MAPS ? ", truncated" : "");
@@ -825,6 +1056,7 @@ extern "C" void PortCrashSetVersion(const char *version)
 
 extern "C" void PortCrashPrepare(const char *logPath)
 {
+    LoadDebugSymbols();
     CollectDeviceInfo();
 #if !defined(__ANDROID__)
     if (logPath && logPath[0])

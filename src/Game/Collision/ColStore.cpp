@@ -1,5 +1,6 @@
 #include <new>
 #include "ColStore.h"
+#include "../Core/debug_trace.h"
 #include "ColAccel.h"
 #include "ColModel.h"
 #include "../Control/script.h"
@@ -425,24 +426,31 @@ void CColStore::RemoveAllCollision()
 
 void CColStore::LoadAllBoundingBoxes()
 {
+    GTASA_TRACE("collision", "LoadAllBoundingBoxes");
     if (CColAccel::isCacheLoading())
         CColAccel::cacheLoadCol();
     else
         LoadAllCollision();
+    GTASA_TRACE("collision", "LoadAllBoundingBoxes done");
 }
 
 // requested with no flags, where Android asks for a priority request
 void CColStore::LoadAllCollision()
 {
+    int32 loaded = 0;
+    GTASA_TRACE("collision", "LoadAllCollision start");
     for (int32 i = 1; i < NUM_COL_SLOTS; i++)
     {
         if (IsValidSlot(i))
         {
+            GTASA_TRACEF("collision", "slot %d: request", i);
             CStreaming::RequestCollisionModels(i, 0);
             CStreaming::LoadAllRequestedModels(false);
             CStreaming::RemoveCollisionModels(i);
+            loaded++;
         }
     }
+    GTASA_TRACEF("collision", "LoadAllCollision done, %d slots loaded", loaded);
 }
 
 void CColStore::BoundingBoxesPostProcess()

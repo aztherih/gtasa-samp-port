@@ -2151,8 +2151,12 @@ int main(int argc, char **argv)
                 windowAwaySince = 0;
             }
 
-            if (trace && gGameState != lastState)
-                fprintf(stderr, "game state %u\n", (unsigned)(lastState = gGameState));
+            if (gGameState != lastState) {
+                lastState = gGameState;
+                PortDebugTracef("state", "game state -> %u", (unsigned)gGameState);
+                if (trace)
+                    fprintf(stderr, "game state %u\n", (unsigned)gGameState);
+            }
 #if defined(__ANDROID__)
             // The on-screen pad follows the game: on foot, in a vehicle, in a menu or map, in a cutscene, or while a
             // conversation waits for yes/no. Only changes cross into Java; SDL_AndroidSendMessage posts them to
@@ -2205,6 +2209,15 @@ int main(int argc, char **argv)
             SampleFrameRate();
             switch (gGameState) {
             case GS_START_UP:
+#if defined(GTA_PORT)
+                // SA-MP has no offline startup: skip the splash screens and the
+                // logo/intro movies and go straight to initialising the game.
+                if (getenv("GTASA_SAMP")) {
+                    PortDebugTrace("state", "SAMP: skip start-up splashes and logos");
+                    gGameState = GS_INIT_ONCE;
+                    break;
+                }
+#endif
                 CLoadingScreen::LoadSplashes(true, false);
                 CLoadingScreen::Init(true, true);
                 CLoadingScreen::DoPCTitleFadeIn();
@@ -2282,6 +2295,23 @@ int main(int argc, char **argv)
 
                 ReleaseVideoPlayer();
 
+#if defined(GTA_PORT)
+                // SA-MP: no loading splash and no offline main menu. Initialise
+                // the game core and go straight to the level load; the SA-MP
+                // bridge creates the player from the server spawn info.
+                if (getenv("GTASA_SAMP")) {
+                    PortDebugTrace("state", "SAMP: skip loading splash and frontend menu");
+                    if (!CGame::InitialiseEssentialsAfterRW())
+                        RsGlobal.quit = TRUE;
+                    CGame::InitialiseCoreDataAfterRW();
+                    FrontEndMenuManager.m_MainMenu = false;
+                    FrontEndMenuManager.m_field33 = false;
+                    FrontEndMenuManager.m_field5c = false;
+                    FrontEndMenuManager.WantsToLoad = false;
+                    gGameState = GS_INIT_PLAYING_GAME;
+                    break;
+                }
+#endif
                 CLoadingScreen::Init(true, false);
                 CLoadingScreen::DoPCTitleFadeIn();
                 if (!CGame::InitialiseEssentialsAfterRW())
@@ -2319,8 +2349,10 @@ int main(int argc, char **argv)
                     break;
                 // fall through, as osw.cpp's does
             case GS_INIT_PLAYING_GAME:
+                PortDebugTrace("state", "GS_INIT_PLAYING_GAME: InitialiseGame start");
                 AudioEngine.StartLoadingTune();
                 InitialiseGame();
+                PortDebugTrace("state", "GS_INIT_PLAYING_GAME: InitialiseGame done");
                 gGameState = GS_PLAYING_GAME;
                 FrontEndMenuManager.m_MainMenu = false;
                 AudioEngine.InitialisePostLoading();

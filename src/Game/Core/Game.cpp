@@ -2,6 +2,7 @@
 #include <string.h>
 #include <vector>
 #include "Game.h"
+#include "debug_trace.h"
 #include "Camera.h"
 #include "Clock.h"
 #include "FileMgr.h"
@@ -206,22 +207,32 @@ void CGame::FinalShutdown()
 
 void CGame::InitAfterLostFocus()
 {
+#if defined(GTA_PORT)
+    // SA-MP has no singleplayer pause menu: losing focus must not open it
+    if (getenv("GTASA_SAMP"))
+        return;
+#endif
     if (!FrontEndMenuManager.m_MainMenu && !FrontEndMenuManager.m_field5c)
         FrontEndMenuManager.m_field33 = true;
 }
 
 bool CGame::Initialise(const char *pDatFile)
 {
+    GTASA_TRACEF("game", "CGame::Initialise(%s) start", pDatFile ? pDatFile : "?");
     Init1(pDatFile);
+    GTASA_TRACE("game", "Init1 done");
 
     CColAccel::startCache();
 
     CFileLoader::LoadLevel("DATA\\DEFAULT.DAT");
+    GTASA_TRACE("game", "LoadLevel(default.dat) done");
     CFileLoader::LoadLevel(pDatFile);
+    GTASA_TRACE("game", "LoadLevel(gta.dat) done");
 
     CColAccel::endCache();
 
     Init2(pDatFile);
+    GTASA_TRACE("game", "Init2 done");
 
     InitUnknownRenderingSubsystem();
 
@@ -241,6 +252,7 @@ bool CGame::Initialise(const char *pDatFile)
     }
 
     Init3(pDatFile);
+    GTASA_TRACE("game", "Initialise done");
 
     return true;
 }

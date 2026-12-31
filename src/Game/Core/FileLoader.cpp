@@ -399,6 +399,12 @@ bool CFileLoader::LoadCollisionFile(uint8 *pBuffer, uint32 size, uint8 level)
                 if (!pModel->HasColModel())
                 {
                     pColModel = new CColModel;
+                    if (pColModel == NULL)
+                    {
+                        pBuffer += tag.size - COL_FILE_HEADER_SIZE;
+                        size -= tag.size - COL_FILE_HEADER_SIZE;
+                        continue;
+                    }
                     pModel->SetColModel(pColModel, true);
                 }
                 else

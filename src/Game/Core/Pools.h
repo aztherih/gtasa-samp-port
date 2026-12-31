@@ -38,7 +38,10 @@ class CVehicle;
 #define NUM_BUILDINGS 13000  // real name unknown
 #define NUM_OBJECTS 350  // real name unknown
 #define NUM_DUMMIES 2500  // real name unknown
-#define NUM_COLMODELS 10150  // real name unknown
+// SA-MP: SAMPCOL.IMG holds AllSAMPCOLs.col with 1457 collision models; the stock
+// collision files need about 10000 slots, so the stock 10150 overflows during
+// CColStore::LoadAllBoundingBoxes (CColModel::operator new returns NULL).
+#define NUM_COLMODELS 16384  // real name unknown
 #define NUM_TASKS 500  // real name unknown
 #define NUM_EVENTS 200  // real name unknown
 #define NUM_POINTROUTES 64  // real name unknown

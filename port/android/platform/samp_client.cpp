@@ -23,6 +23,8 @@
 #include <string>
 
 extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info);
+extern "C" void PortDebugTrace(const char *stage, const char *detail);
+extern "C" void PortDebugTracef(const char *stage, const char *format, ...);
 
 namespace {
 
@@ -83,10 +85,12 @@ extern "C" void PortSampTick(void)
             switch (event.type) {
             case SampNetwork::Event::Connected:
                 set_status_locked("Connected");
+                PortDebugTrace("samp", "network event: connected");
                 __android_log_print(ANDROID_LOG_INFO, kTag, "status: connected");
                 break;
             case SampNetwork::Event::PlayerInit:
                 set_status_locked("Connected (waiting for class selection)");
+                PortDebugTrace("samp", "network event: PlayerInit");
                 __android_log_print(ANDROID_LOG_INFO, kTag,
                                     "status: PlayerInit received, requesting class");
                 break;
@@ -105,6 +109,8 @@ extern "C" void PortSampTick(void)
                 g_spawnPending = true;
                 g_spawnFailureLogged = false;
                 spawn = true;
+                PortDebugTracef("samp", "network event: Spawn info model=%d pos=%.1f %.1f %.1f",
+                                event.spawn.model, event.spawn.x, event.spawn.y, event.spawn.z);
                 __android_log_print(ANDROID_LOG_INFO, kTag,
                                     "status: spawn info received, waiting to spawn local player");
                 break;
@@ -115,11 +121,13 @@ extern "C" void PortSampTick(void)
             case SampNetwork::Event::ConnectionFailed:
                 set_status_locked("Connection failed: " +
                                   (event.text.empty() ? std::string("rejected") : event.text));
+                PortDebugTrace("samp", "network event: connection failed");
                 g_spawnPending = false;
                 g_spawned = false;
                 break;
             case SampNetwork::Event::Disconnected:
                 set_status_locked("Disconnected");
+                PortDebugTrace("samp", "network event: disconnected");
                 g_spawnPending = false;
                 g_spawned = false;
                 break;
@@ -146,12 +154,14 @@ extern "C" void PortSampTick(void)
                 g_spawned = true;
                 set_status_locked("Spawned");
             }
+            PortDebugTrace("samp", "PortSampGameSpawnPlayer succeeded");
             network.notifySpawned();
             __android_log_print(ANDROID_LOG_INFO, kTag, "status: local player spawned");
         } else {
             std::lock_guard<std::mutex> lock(g_mutex);
             if (!g_spawnFailureLogged) {
                 g_spawnFailureLogged = true;
+                PortDebugTrace("samp", "PortSampGameSpawnPlayer returned 0 (waiting)");
                 __android_log_print(ANDROID_LOG_INFO, kTag,
                                     "waiting for the game world before spawning");
             }

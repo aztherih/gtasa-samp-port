@@ -2,6 +2,9 @@
 
 #include <stddef.h>
 #include "../Core/dma.h"
+#if defined(GTA_PORT)
+#include "../Core/debug_trace.h"
+#endif
 
 // The members are declared in libGTASA's DWARF order (Pool.h:46-97), and only the bodies the DWARF has in the class
 // are in it: GetStorageSize, GetSize, GetIsFree, GetReference, SetCanDealWithNoMemory, SetIsFree and SetReference. The
@@ -175,7 +178,12 @@ inline T *CPool<T, S>::New()
         {
             m_nFreeIndex = 0;
             if (wrap)
+            {
+#if defined(GTA_PORT)
+                PortDebugPoolFull(m_nSize);
+#endif
                 return NULL;
+            }
             wrap = true;
         }
     } while (!GetIsFree(m_nFreeIndex));
