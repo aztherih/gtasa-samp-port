@@ -34,6 +34,12 @@ jobs:
           tar -xzf /tmp/omp.tar.gz -C /tmp/omp
           test -x /tmp/omp/Server/omp-server
 
+      - name: Install 32-bit runtime libraries
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libatomic1:i386 libstdc++6:i386 libc6:i386
+
       - name: Start open.mp server
         working-directory: /tmp/omp/Server
         run: |
