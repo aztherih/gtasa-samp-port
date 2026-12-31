@@ -40,7 +40,9 @@ class CWeaponModelInfo;
 #define NUM_WEAPON_MODEL_INFOS 51  // real name unknown
 #define NUM_CLUMP_MODEL_INFOS 92  // real name unknown
 #define NUM_VEHICLE_MODEL_INFOS 212  // real name unknown
-#define NUM_PED_MODEL_INFOS 278  // real name unknown
+// SA-MP: peds.ide has 276 skins and SAMP.IDE adds 12 more (300-311). The
+// original store holds 278 (the stock game's limit); SA-MP relocates it to 319.
+#define NUM_PED_MODEL_INFOS 319  // real name unknown; SA-MP's relocated store size
 #define NUM_2DEFFECTS 100  // real name unknown: the 2d effects the models' own effects come from (ms_2dEffectStore)
 
 // Initialise's LOD distance for the car parts and body parts above. Real name unknown: Android has the literal
