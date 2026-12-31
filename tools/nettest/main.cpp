@@ -130,14 +130,18 @@ void on_client_message(RPCParameters *params) {
     unsigned int bits = params->numberOfBitsOfData;
     int bytes = static_cast<int>((bits + 7) / 8);
     log_line("RX RPC %d ClientMessage bytes=%d bits=%u", kRpcClientMessage, bytes, bits);
-    if (bytes >= 6) {
-        unsigned int length = static_cast<unsigned int>(data[2]) |
-                              (static_cast<unsigned int>(data[3]) << 8) |
-                              (static_cast<unsigned int>(data[4]) << 16) |
-                              (static_cast<unsigned int>(data[5]) << 24);
-        if (length > static_cast<unsigned int>(bytes - 6)) length = static_cast<unsigned int>(bytes - 6);
-        std::string text(reinterpret_cast<const char *>(data + 6), length);
-        log_line("   message='%s'", text.c_str());
+    if (bytes >= 8) {
+        unsigned int color = static_cast<unsigned int>(data[0]) |
+                             (static_cast<unsigned int>(data[1]) << 8) |
+                             (static_cast<unsigned int>(data[2]) << 16) |
+                             (static_cast<unsigned int>(data[3]) << 24);
+        unsigned int length = static_cast<unsigned int>(data[4]) |
+                              (static_cast<unsigned int>(data[5]) << 8) |
+                              (static_cast<unsigned int>(data[6]) << 16) |
+                              (static_cast<unsigned int>(data[7]) << 24);
+        if (length > static_cast<unsigned int>(bytes - 8)) length = static_cast<unsigned int>(bytes - 8);
+        std::string text(reinterpret_cast<const char *>(data + 8), length);
+        log_line("   color=0x%08X message='%s'", color, text.c_str());
     }
 }
 
@@ -179,7 +183,7 @@ void send_join(RakClient &client, const unsigned char *packet, unsigned int byte
     in.Read(challenge);
     challenge ^= 0xfde;
     log_line("RX packet 34 CONNECTION_REQUEST_ACCEPTED bytes=%u address=0x%08X port=%u player=%u challenge=0x%08X",
-             bytes, address, static_cast<unsigned>(player), challenge);
+             bytes, address, static_cast<unsigned>(port), static_cast<unsigned>(player), challenge);
 
     std::string name = g_state.nickname;
     std::string serial = samp::proto::key::generate("samp_clone", 1001);
