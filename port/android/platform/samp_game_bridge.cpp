@@ -7,9 +7,6 @@
 
 #include "samp_spawn_info.h"
 
-#include "win/GameState.h"
-#include "win/osw.h"
-
 #include "Core/World.h"
 #include "Core/player.h"
 #include "Core/Pad.h"
@@ -26,11 +23,9 @@
 
 static bool SampReadyForSpawn(void)
 {
-    if (gGameState != GS_PLAYING_GAME)
-        return false;
-    if (!CStreaming::IsInitialised())
-        return false;
-    return true;
+    // CStreaming::Init runs while the game level loads (GS_INIT_PLAYING_GAME),
+    // so this is false in the frontend and true only once the world is loaded.
+    return CStreaming::IsInitialised();
 }
 
 extern "C" int PortSampGameSpawnPlayer(const PortSampSpawnInfo *info)
