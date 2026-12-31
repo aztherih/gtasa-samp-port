@@ -54,6 +54,8 @@ struct PendingWeapon {
 };
 std::deque<PendingWeapon> g_pendingWeapons;
 
+SampNetwork::RemotePlayer g_netPlayers[PORT_SAMP_MAX_REMOTE_PLAYERS];
+SampNetwork::RemoteVehicle g_netVehicles[PORT_SAMP_MAX_REMOTE_VEHICLES];
 PortSampRemotePlayer g_remotePlayers[PORT_SAMP_MAX_REMOTE_PLAYERS];
 PortSampRemoteVehicle g_remoteVehicles[PORT_SAMP_MAX_REMOTE_VEHICLES];
 
@@ -237,9 +239,41 @@ extern "C" void PortSampTick(void)
     // Push the remote player and vehicle snapshot to the game bridge. After a
     // disconnect the snapshot is empty, so the bridge removes the old entities.
     {
-        int playerCount = network.copyRemotePlayers(g_remotePlayers, PORT_SAMP_MAX_REMOTE_PLAYERS);
+        int playerCount = network.copyRemotePlayers(g_netPlayers, PORT_SAMP_MAX_REMOTE_PLAYERS);
         int vehicleCount =
-            network.copyRemoteVehicles(g_remoteVehicles, PORT_SAMP_MAX_REMOTE_VEHICLES);
+            network.copyRemoteVehicles(g_netVehicles, PORT_SAMP_MAX_REMOTE_VEHICLES);
+        for (int i = 0; i < playerCount; ++i) {
+            const SampNetwork::RemotePlayer &src = g_netPlayers[i];
+            PortSampRemotePlayer &dst = g_remotePlayers[i];
+            dst.id = src.id;
+            dst.npc = src.npc;
+            dst.model = src.model;
+            dst.color = src.color;
+            dst.active = src.active;
+            dst.vehicle = src.vehicle;
+            dst.seat = src.seat;
+            dst.x = src.x;
+            dst.y = src.y;
+            dst.z = src.z;
+            dst.qw = src.qw;
+            dst.qx = src.qx;
+            dst.qy = src.qy;
+            dst.qz = src.qz;
+        }
+        for (int i = 0; i < vehicleCount; ++i) {
+            const SampNetwork::RemoteVehicle &src = g_netVehicles[i];
+            PortSampRemoteVehicle &dst = g_remoteVehicles[i];
+            dst.id = src.id;
+            dst.model = src.model;
+            dst.active = src.active;
+            dst.x = src.x;
+            dst.y = src.y;
+            dst.z = src.z;
+            dst.qw = src.qw;
+            dst.qx = src.qx;
+            dst.qy = src.qy;
+            dst.qz = src.qz;
+        }
         PortSampGameApplyRemote(g_remotePlayers, playerCount, g_remoteVehicles, vehicleCount);
     }
 }
