@@ -214,7 +214,7 @@ extern "C" void PortSampGameSetArmedWeapon(int weapon)
 
 namespace {
 
-constexpr int kRemoteSlots = 64;
+enum { kRemoteSlots = 64 };
 
 struct RemoteVehicleSlot {
     CVehicle *vehicle;
@@ -258,9 +258,9 @@ CVehicle *CreateRemoteVehicle(int model, float x, float y, float z)
 {
     CBaseModelInfo *base = CModelInfo::GetModelInfo(model);
     if (!base)
-        return nullptr;
+        return NULL;
     CVehicleModelInfo *modelInfo = static_cast<CVehicleModelInfo *>(base);
-    CVehicle *vehicle = nullptr;
+    CVehicle *vehicle = NULL;
     switch (modelInfo->GetVehicleClass()) {
     case VEHICLE_TYPE_MONSTERTRUCK:
         vehicle = new CMonsterTruck(model, RANDOM_VEHICLE);
@@ -291,7 +291,7 @@ CVehicle *CreateRemoteVehicle(int model, float x, float y, float z)
         break;
     }
     if (!vehicle)
-        return nullptr;
+        return NULL;
     vehicle->SetPosition(x, y, z);
     vehicle->SetOrientation(0.0f, 0.0f, 0.0f);
     vehicle->SetStatus(STATUS_ABANDONED);
@@ -332,7 +332,7 @@ extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int
             if (entry.vehicle) {
                 CWorld::Remove(entry.vehicle);
                 delete entry.vehicle;
-                entry.vehicle = nullptr;
+                entry.vehicle = NULL;
             }
             if (!CStreaming::HasModelLoaded(in.model)) {
                 CStreaming::RequestModel(in.model, STRFLAG_PRIORITY_LOAD);
@@ -366,7 +366,7 @@ extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int
             CWorld::Remove(entry.vehicle);
             delete entry.vehicle;
             fprintf(stderr, "samp: remote vehicle removed id=%d\n", entry.id);
-            entry.vehicle = nullptr;
+            entry.vehicle = NULL;
             entry.id = -1;
             entry.model = 0;
         }
@@ -392,7 +392,7 @@ extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int
         if (!entry.ped || entry.id != in.id || entry.model != in.model) {
             if (entry.ped) {
                 CPopulation::RemovePed(entry.ped);
-                entry.ped = nullptr;
+                entry.ped = NULL;
             }
             if (!CStreaming::HasModelLoaded(in.model)) {
                 CStreaming::RequestModel(in.model, STRFLAG_PRIORITY_LOAD);
@@ -430,7 +430,7 @@ extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int
         if (entry.ped && entry.seen != g_remoteFrame) {
             CPopulation::RemovePed(entry.ped);
             fprintf(stderr, "samp: remote ped removed id=%d\n", entry.id);
-            entry.ped = nullptr;
+            entry.ped = NULL;
             entry.id = -1;
             entry.model = 0;
         }
