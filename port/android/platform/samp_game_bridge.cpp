@@ -367,17 +367,28 @@ void DetachRemotePedFromVehicle(CPed *ped)
     ped->SetPedState(PED_IDLE);
 }
 
-// Stop any scripted animation task and put back the normal default task
-// (car drive when seated, stand still on foot).
+// Clear tasks without adding a StandStill default task. CTaskSimpleStandStill
+// sets PEDMOVE_STILL every frame, which stops the walk animation that
+// CPed::ProcessControl applies from the move state. On foot the default task
+// is a no-op; the bridge sets the move state from the synced velocity and
+// CPed::ProcessControl::SetMoveAnim blends the matching animation.
 void RestoreRemotePedDefaultTask(CPed *ped)
 {
     if (!ped)
         return;
-    ped->GetPedIntelligence()->ClearTasks(true, true);
+    ped->GetPedIntelligence()->FlushImmediately(false);
     if (ped->m_pMyVehicle && ped->m_nPedFlags.bInVehicle)
+    {
         ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimpleCarDrive(ped->m_pMyVehicle, NULL, false), false);
+    }
     else
-        ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimpleStandStill(0, true, false, 8.0f), false);
+    {
+        // A no-op default task keeps the default slot valid without changing
+        // the move state that CPed::ProcessControl animates from.
+        ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimpleUninterruptable(), false);
+        ped->SetMoveState(PEDMOVE_STILL);
+        ped->SetMoveAnim();
+    }
 }
 
 // Put a remote ped into a vehicle seat. Follows the engine's own
@@ -403,7 +414,7 @@ void PutRemotePedInVehicle(CPed *ped, CVehicle *veh, int seat)
     if (!seated) {
         if (ped->m_pMyVehicle)
             DetachRemotePedFromVehicle(ped);
-        ped->GetPedIntelligence()->ClearTasks(true, true);
+        ped->GetPedIntelligence()->FlushImmediately(false);
         TIDYREF(ped->m_pMyVehicle, (CEntity **)&ped->m_pMyVehicle);
         ped->m_pMyVehicle = veh;
         REGREF(ped->m_pMyVehicle, (CEntity **)&ped->m_pMyVehicle);
@@ -488,7 +499,7 @@ void ApplyRemotePedAnim(CPed *ped, unsigned int packed)
         new CTaskSimpleRunNamedAnim(name, library, flags, blend, iTime, false, false, false, false);
     if (!task)
         return;
-    ped->GetPedIntelligence()->ClearTasks(true, true);
+    ped->GetPedIntelligence()->FlushImmediately(false);
     ped->GetPedIntelligence()->AddTaskDefault(task, true);
 }
 
@@ -508,11 +519,10 @@ void UpdateRemotePedMoveAnim(RemotePedSlot &entry, float vx, float vy, float vz)
         want = PEDMOVE_JOG;
     else if (hspeed > 0.15f)
         want = PEDMOVE_WALK;
-    if (entry.moveState != (int)want) {
-        entry.moveState = (int)want;
-        ped->SetMoveState(want);
-        ped->SetMoveAnim();
-    }
+    entry.moveState = (int)want;
+    // CPed::ProcessControl calls SetMoveAnim every frame. Only the move state
+    // is set here, so the engine picks the walk/idle blend from it.
+    ped->SetMoveState(want);
     ped->SetMoveSpeed(vx, vy, vz);
 }
 
@@ -767,10 +777,17 @@ extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int
             }
             ApplyRemoteMatrix(entry.ped, entry.x, entry.y, entry.z, entry.qw, entry.qx, entry.qy,
                               entry.qz);
-            if (in.vx * in.vx + in.vy * in.vy > 0.01f)
-                UpdateRemotePedMoveAnim(entry, in.vx, in.vy, in.vz);
-            else
-                UpdateRemotePedMoveAnim(entry, entry.vx, entry.vy, entry.vz);
+            // Stop the estimated velocity when the ped has not moved for a while.
+            unsigned int moveNow = CTimer::GetTimeInMilliseconds();
+            if (moveNow - entry.lastMoveTime > 300) {
+                entry.vx = entry.vy = entry.vz = 0.0f;
+            }
+            if (in.anim == 0) {
+                if (in.vx * in.vx + in.vy * in.vy > 0.01f)
+                    UpdateRemotePedMoveAnim(entry, in.vx, in.vy, in.vz);
+                else
+                    UpdateRemotePedMoveAnim(entry, entry.vx, entry.vy, entry.vz);
+            }
         }
 
         // Scripted animation on foot only: in a vehicle the drive task must own
