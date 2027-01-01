@@ -48,6 +48,11 @@ public:
         int active = 0;  // 1 while the server keeps the ped in the world
         int vehicle = -1;
         int seat = 0;
+        unsigned int keys = 0;
+        unsigned int anim = 0;
+        float vx = 0.0f;
+        float vy = 0.0f;
+        float vz = 0.0f;
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
@@ -104,6 +109,8 @@ public:
         int armour = 0;
         int weapon = 0;
         int specialAction = 0;
+        int keys = 0;
+        unsigned int anim = 0;
     };
 
     SampNetwork();

@@ -124,7 +124,9 @@ void write_onfoot_sync(const SampNetwork::LocalSync &sync, unsigned char *out)
 {
     std::memset(out, 0, 69);
     out[0] = 207;
-    // leftRight (1), upDown (3) and keys (5) stay zero.
+    // leftRight (1) and upDown (3) stay zero; keys (5) are the held pad keys.
+    unsigned short keys = static_cast<unsigned short>(sync.keys & 0xffff);
+    std::memcpy(out + 5, &keys, 2);
     std::memcpy(out + 7, &sync.x, 4);
     std::memcpy(out + 11, &sync.y, 4);
     std::memcpy(out + 15, &sync.z, 4);
@@ -148,7 +150,11 @@ void write_onfoot_sync(const SampNetwork::LocalSync &sync, unsigned char *out)
     std::memcpy(out + 39, &vx, 4);
     std::memcpy(out + 43, &vy, 4);
     std::memcpy(out + 47, &vz, 4);
-    // surfing offset (51), surfing vehicle (63) and animation (65) stay zero.
+    // surfing offset (51) and surfing vehicle (63) stay zero.
+    unsigned int anim = sync.anim;
+    if (anim & 0x80000000u)
+        anim = 0;
+    std::memcpy(out + 65, &anim, 4);
 }
 
 std::uint16_t read_u16(const unsigned char *data)
@@ -213,6 +219,38 @@ bool read_vec3(RakNet::BitStream &in, float &x, float &y, float &z)
     std::memcpy(&x, raw + 0, 4);
     std::memcpy(&y, raw + 4, 4);
     std::memcpy(&z, raw + 8, 4);
+    return true;
+}
+
+// One unit float of a compressed velocity: u16 * (1 / 32767.5) - 1.
+bool read_unit_float(RakNet::BitStream &in, float &value)
+{
+    unsigned short c = 0;
+    if (!in.Read(c))
+        return false;
+    value = static_cast<float>(c) * (1.0f / 32767.5f) - 1.0f;
+    return true;
+}
+
+// Remote velocity (SampSourceClone netgame.cpp NativeSyncBitStream::ReadVelocity):
+// a magnitude float followed by three unit floats when the magnitude is not zero.
+bool read_velocity(RakNet::BitStream &in, float &x, float &y, float &z)
+{
+    float magnitude = 0.0f;
+    if (!in.Read(magnitude))
+        return false;
+    if (magnitude > 0.00001f && magnitude < 1.0e9f) {
+        float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+        if (!read_unit_float(in, cx) || !read_unit_float(in, cy) || !read_unit_float(in, cz))
+            return false;
+        x = cx * magnitude;
+        y = cy * magnitude;
+        z = cz * magnitude;
+    } else {
+        x = 0.0f;
+        y = 0.0f;
+        z = 0.0f;
+    }
     return true;
 }
 
@@ -543,6 +581,32 @@ void SampNetwork::handleSyncPacket(unsigned char id, const unsigned char *data, 
             return;
         float qw = 1.0f, qx = 0.0f, qy = 0.0f, qz = 0.0f;
         read_quaternion(in, qw, qx, qy, qz);
+        // Remaining onfoot fields (SampSourceClone Packet_OnfootSync): health/armour
+        // nibbles, weapon, special action, velocity, surfing flag and animation.
+        unsigned char healthByte = 0, weapon = 0, specialAction = 0;
+        in.Read(healthByte);
+        in.Read(weapon);
+        in.Read(specialAction);
+        int health = (healthByte >> 4) == 15 ? 100 : (healthByte >> 4) * 7;
+        int armour = (healthByte & 15) == 15 ? 100 : (healthByte & 15) * 7;
+        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        read_velocity(in, vx, vy, vz);
+        bool surfing = false;
+        if (in.Read(surfing) && surfing) {
+            unsigned short surfVehicle = 0;
+            char surfOffset[12];
+            in.Read(surfVehicle);
+            in.Read(surfOffset, 12);
+        }
+        bool hasAnim = false;
+        unsigned int anim = 0;
+        if (in.Read(hasAnim) && hasAnim) {
+            char raw[4];
+            if (in.Read(raw, 4))
+                std::memcpy(&anim, raw, 4);
+        }
+        if (anim & 0x80000000u)
+            anim = 0;
         std::lock_guard<std::mutex> lock(remoteMutex_);
         RemotePlayer *player = find_remote_player(remotePlayers_, playerId);
         if (!player)
@@ -556,6 +620,16 @@ void SampNetwork::handleSyncPacket(unsigned char id, const unsigned char *data, 
         player->qy = qy;
         player->qz = qz;
         player->vehicle = -1;
+        player->seat = 0;
+        player->keys = keys;
+        player->anim = anim;
+        player->vx = vx;
+        player->vy = vy;
+        player->vz = vz;
+        (void)health;
+        (void)armour;
+        (void)weapon;
+        (void)specialAction;
     } else if (packetId == 200) {
         unsigned short vehicleId = 0, leftRight = 0, upDown = 0, keys = 0;
         if (!in.Read(vehicleId))
@@ -589,6 +663,10 @@ void SampNetwork::handleSyncPacket(unsigned char id, const unsigned char *data, 
             player->qy = qy;
             player->qz = qz;
             player->vehicle = vehicleId;
+            player->seat = 0;
+            player->vx = 0.0f;
+            player->vy = 0.0f;
+            player->vz = 0.0f;
         }
     } else if (packetId == 211) {
         char block[24];

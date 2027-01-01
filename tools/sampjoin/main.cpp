@@ -127,10 +127,12 @@ int main(int argc, char **argv)
                 int vc = network.copyRemoteVehicles(vehicles, 64);
                 std::printf("sampjoin: t=%ldms remote players=%d vehicles=%d\n", ms, pc, vc);
                 for (int i = 0; i < pc; ++i)
-                    std::printf("  player id=%d npc=%d model=%d active=%d veh=%d pos=%.1f %.1f %.1f\n",
+                    std::printf("  player id=%d npc=%d model=%d active=%d veh=%d seat=%d keys=0x%x anim=0x%x v=%.2f %.2f %.2f pos=%.1f %.1f %.1f\n",
                                 players[i].id, players[i].npc, players[i].model,
-                                players[i].active, players[i].vehicle, players[i].x,
-                                players[i].y, players[i].z);
+                                players[i].active, players[i].vehicle, players[i].seat,
+                                players[i].keys, players[i].anim, players[i].vx,
+                                players[i].vy, players[i].vz, players[i].x, players[i].y,
+                                players[i].z);
                 for (int i = 0; i < vc; ++i)
                     std::printf("  vehicle id=%d model=%d active=%d pos=%.1f %.1f %.1f\n",
                                 vehicles[i].id, vehicles[i].model, vehicles[i].active,

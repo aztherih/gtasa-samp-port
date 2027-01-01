@@ -256,6 +256,8 @@ extern "C" void PortSampTick(void)
             sync.armour = localSync.armour;
             sync.weapon = localSync.weapon;
             sync.specialAction = localSync.specialAction;
+            sync.keys = localSync.keys;
+            sync.anim = localSync.anim;
             network.setLocalSync(sync);
         }
     }
@@ -276,6 +278,11 @@ extern "C" void PortSampTick(void)
             dst.active = src.active;
             dst.vehicle = src.vehicle;
             dst.seat = src.seat;
+            dst.keys = src.keys;
+            dst.anim = src.anim;
+            dst.vx = src.vx;
+            dst.vy = src.vy;
+            dst.vz = src.vz;
             dst.x = src.x;
             dst.y = src.y;
             dst.z = src.z;

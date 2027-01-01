@@ -6,8 +6,18 @@
 // weapons, health, camera, streaming and HUD. No player or vehicle sync yet.
 
 #include "samp_spawn_info.h"
+#include "samp_anim_names.h"
 
 #include "Core/debug_trace.h"
+#include "Core/dma.h"
+#include "Core/Timer.h"
+#include "Animation/AnimBlendAssociation.h"
+#include "Animation/AnimManager.h"
+#include "Peds/PedIntelligence.h"
+#include "Task/TaskAnims.h"
+#include "Task/TaskBasic.h"
+#include "Task/TaskCar.h"
+#include "Task/TaskCarUtils.h"
 #include "Clothes/clothes.h"
 #include "Core/Game.h"
 #include "Core/World.h"
@@ -232,6 +242,8 @@ extern "C" int PortSampGameReadLocalSync(PortSampLocalSync *out)
         weapon = 0;
     out->weapon = weapon;
     out->specialAction = 0;
+    out->keys = 0;
+    out->anim = 0;
     return 1;
 }
 
@@ -302,10 +314,207 @@ struct RemotePedSlot {
     int requestedModel;
     unsigned int requestFrame;
     int vehicle;
+    int seat;
+    unsigned int anim;
+    unsigned int appliedAnim;
+    int moveState;
+    unsigned int lastMoveTime;
+    float vx, vy, vz;
     float x, y, z;
     float qw, qx, qy, qz;
     unsigned int seen;
 };
+
+// Remove a remote ped: take it out of its vehicle first, so the vehicle does
+// not keep a pointer to a deleted ped.
+void RemoveRemotePed(CPed *&ped)
+{
+    if (!ped)
+        return;
+    if (ped->m_pMyVehicle) {
+        CVehicle *veh = ped->m_pMyVehicle;
+        if (veh->pDriver == ped)
+            veh->RemoveDriver(true);
+        else
+            veh->RemovePassenger(ped);
+        TIDYREF(ped->m_pMyVehicle, (CEntity **)&ped->m_pMyVehicle);
+        ped->m_pMyVehicle = NULL;
+        ped->m_nPedFlags.bInVehicle = false;
+        ped->m_nPedFlags.bRenderPedInCar = false;
+        ped->SetUsesCollision(true);
+    }
+    CPopulation::RemovePed(ped);
+    ped = NULL;
+}
+
+// Detach a remote ped from its vehicle and put it back on foot.
+void DetachRemotePedFromVehicle(CPed *ped)
+{
+    if (!ped)
+        return;
+    CVehicle *veh = ped->m_pMyVehicle;
+    if (veh) {
+        if (veh->pDriver == ped)
+            veh->RemoveDriver(true);
+        else
+            veh->RemovePassenger(ped);
+        TIDYREF(ped->m_pMyVehicle, (CEntity **)&ped->m_pMyVehicle);
+        ped->m_pMyVehicle = NULL;
+    }
+    ped->m_nPedFlags.bInVehicle = false;
+    ped->m_nPedFlags.bRenderPedInCar = false;
+    ped->SetUsesCollision(true);
+    ped->SetPedState(PED_IDLE);
+}
+
+// Stop any scripted animation task and put back the normal default task
+// (car drive when seated, stand still on foot).
+void RestoreRemotePedDefaultTask(CPed *ped)
+{
+    if (!ped)
+        return;
+    ped->GetPedIntelligence()->ClearTasks(true, true);
+    if (ped->m_pMyVehicle && ped->m_nPedFlags.bInVehicle)
+        ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimpleCarDrive(ped->m_pMyVehicle, NULL, false), false);
+    else
+        ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimpleStandStill(0, true, false, 8.0f), false);
+}
+
+// Put a remote ped into a vehicle seat. Follows the engine's own
+// CTaskSimpleCarSetPedInAsDriver/AsPassenger warp sequence.
+void PutRemotePedInVehicle(CPed *ped, CVehicle *veh, int seat)
+{
+    if (!ped || !veh)
+        return;
+    bool seated = false;
+    if (ped->m_pMyVehicle == veh && ped->m_nPedFlags.bInVehicle) {
+        if (seat == 0) {
+            seated = (veh->pDriver == ped);
+        } else {
+            int passSeat = seat - 1;
+            if (passSeat < 0)
+                passSeat = 0;
+            for (int s = 0; s < MAX_PASSENGERS; ++s) {
+                if (veh->pPassengers[s] == ped && (passSeat >= MAX_PASSENGERS || s == passSeat))
+                    seated = true;
+            }
+        }
+    }
+    if (!seated) {
+        if (ped->m_pMyVehicle)
+            DetachRemotePedFromVehicle(ped);
+        ped->GetPedIntelligence()->ClearTasks(true, true);
+        TIDYREF(ped->m_pMyVehicle, (CEntity **)&ped->m_pMyVehicle);
+        ped->m_pMyVehicle = veh;
+        REGREF(ped->m_pMyVehicle, (CEntity **)&ped->m_pMyVehicle);
+        bool isDriver = (seat == 0);
+        if (isDriver) {
+            veh->SetDriver(ped);
+        } else {
+            int passSeat = seat - 1;
+            if (passSeat < 0)
+                passSeat = 0;
+            if (!veh->AddPassenger(ped, (uint8)passSeat))
+                veh->AddPassenger(ped);
+        }
+        ped->m_nPedFlags.bInVehicle = true;
+        ped->SetPosition(veh->GetPosition());
+        ped->SetDesiredHeading(ped->GetCurrentHeading());
+        ped->SetMoveState(PEDMOVE_NONE);
+        ped->SetMoveAnim();
+        ped->SetUsesCollision(false);
+        if (isDriver)
+            veh->SetEngineOn(true);
+        ped->SetPedState(PED_DRIVING);
+        CCarEnterExit::RemoveGetInAnims(*ped);
+        CCarEnterExit::AddInCarAnim(*veh, ped, isDriver);
+        ped->m_nPedFlags.bRenderPedInCar = true;
+        ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimpleCarDrive(veh, NULL, false), false);
+        (void)isDriver;
+    }
+    // The ped is seated: its matrix comes from SetPedPositionInCar each frame.
+    ped->SetMoveSpeed(veh->m_vecMoveSpeed.x, veh->m_vecMoveSpeed.y, veh->m_vecMoveSpeed.z);
+}
+
+// Apply one SA-MP packed animation (SampSourceClone CPed::ApplyPackedAnimation):
+// low 16 bits = index into g_sampAnimNames, upper 16 bits = speed | flags.
+void ApplyRemotePedAnim(CPed *ped, unsigned int packed)
+{
+    if (!ped)
+        return;
+    if (packed == 0) {
+        RestoreRemotePedDefaultTask(ped);
+        return;
+    }
+    unsigned int index = packed & 0xffffu;
+    if (index < 1 || index > SAMP_ANIM_NAME_COUNT)
+        return;
+    const char *full = g_sampAnimNames[index - 1];
+    const char *colon = strchr(full, ':');
+    if (!colon)
+        return;
+    char library[32];
+    char name[32];
+    size_t libLen = (size_t)(colon - full);
+    if (libLen >= sizeof(library))
+        libLen = sizeof(library) - 1;
+    memcpy(library, full, libLen);
+    library[libLen] = 0;
+    strncpy(name, colon + 1, sizeof(name) - 1);
+    name[sizeof(name) - 1] = 0;
+
+    unsigned int f = packed >> 16;
+    int speed = (int)(f & 0xffu);
+    int loop = (int)((f >> 8) & 1u);
+    int lockX = (int)((f >> 9) & 1u);
+    int lockY = (int)((f >> 10) & 1u);
+    int freeze = (int)((f >> 11) & 1u);
+    int direction = (int)((f >> 12) & 3u);
+    int time = direction == 2 ? 1 : (direction == 1 ? -1 : 0);
+
+    // Same flag mapping as the engine's script TASK_PLAY_ANIM command.
+    Int32 flags = ABA_FLAG_ISPARTIAL;
+    if (loop || (time > 0 && freeze == 0))
+        flags |= ABA_FLAG_ISLOOPED;
+    if (lockX)
+        flags |= ABA_FLAG_CANEXTRACTVELOCITY;
+    if (lockY)
+        flags |= ABA_FLAG_CANEXTRACTXVELOCITY;
+    if (freeze == 0)
+        flags |= ABA_FLAG_ISFINISHAUTOREMOVE;
+    float blend = speed <= 0 ? 4.0f : (float)speed;
+    int iTime = time > 0 ? time : -1;
+    CTaskSimpleRunNamedAnim *task =
+        new CTaskSimpleRunNamedAnim(name, library, flags, blend, iTime, false, false, false, false);
+    if (!task)
+        return;
+    ped->GetPedIntelligence()->ClearTasks(true, true);
+    ped->GetPedIntelligence()->AddTaskDefault(task, true);
+}
+
+// Walk or run animation on foot, from the synced speed.
+void UpdateRemotePedMoveAnim(RemotePedSlot &entry, float vx, float vy, float vz)
+{
+    CPed *ped = entry.ped;
+    if (!ped)
+        return;
+    float hspeed = sqrtf(vx * vx + vy * vy);
+    eMoveState want = PEDMOVE_STILL;
+    if (hspeed > 4.5f)
+        want = PEDMOVE_SPRINT;
+    else if (hspeed > 2.0f)
+        want = PEDMOVE_RUN;
+    else if (hspeed > 0.8f)
+        want = PEDMOVE_JOG;
+    else if (hspeed > 0.15f)
+        want = PEDMOVE_WALK;
+    if (entry.moveState != (int)want) {
+        entry.moveState = (int)want;
+        ped->SetMoveState(want);
+        ped->SetMoveAnim();
+    }
+    ped->SetMoveSpeed(vx, vy, vz);
+}
 
 RemoteVehicleSlot g_remoteVehicleSlots[kRemoteSlots];
 RemotePedSlot g_remotePedSlots[kRemoteSlots];
@@ -444,6 +653,15 @@ extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int
     for (int s = 0; s < kRemoteSlots; ++s) {
         RemoteVehicleSlot &entry = g_remoteVehicleSlots[s];
         if (entry.vehicle && entry.seen != g_remoteFrame) {
+            // Take seated remote peds out first: they hold a pointer to this vehicle.
+            for (int p = 0; p < kRemoteSlots; ++p) {
+                CPed *ped = g_remotePedSlots[p].ped;
+                if (ped && ped->m_pMyVehicle == entry.vehicle) {
+                    DetachRemotePedFromVehicle(ped);
+                    g_remotePedSlots[p].seat = -1;
+                    g_remotePedSlots[p].vehicle = -1;
+                }
+            }
             CWorld::Remove(entry.vehicle);
             delete entry.vehicle;
             fprintf(stderr, "samp: remote vehicle removed id=%d\n", entry.id);
@@ -453,10 +671,10 @@ extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int
         }
     }
 
-    // On-foot players and NPCs.
+    // Remote players and NPCs, on foot or seated in a server vehicle.
     for (int i = 0; i < playerCount; ++i) {
         const PortSampRemotePlayer &in = players[i];
-        if (!in.active || in.vehicle >= 0 || in.model < 1 || in.model > 311)
+        if (!in.active || in.model < 1 || in.model > 311)
             continue;
         int slot = -1;
         for (int s = 0; s < kRemoteSlots; ++s) {
@@ -471,10 +689,8 @@ extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int
             continue;
         RemotePedSlot &entry = g_remotePedSlots[slot];
         if (!entry.ped || entry.id != in.id || entry.model != in.model) {
-            if (entry.ped) {
-                CPopulation::RemovePed(entry.ped);
-                entry.ped = NULL;
-            }
+            if (entry.ped)
+                RemoveRemotePed(entry.ped);
             if (!CStreaming::HasModelLoaded(in.model)) {
                 if (entry.requestedModel != in.model ||
                     g_remoteFrame - entry.requestFrame > 120) {
@@ -495,7 +711,29 @@ extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int
             entry.ped = ped;
             entry.id = in.id;
             entry.model = in.model;
+            entry.seat = -1;
+            entry.vehicle = -1;
+            entry.anim = 0;
+            entry.appliedAnim = 0xffffffffu;
+            entry.moveState = -1;
+            entry.vx = entry.vy = entry.vz = 0.0f;
+            entry.lastMoveTime = CTimer::GetTimeInMilliseconds();
+            entry.x = in.x;
+            entry.y = in.y;
+            entry.z = in.z;
             fprintf(stderr, "samp: remote ped created id=%d model=%d\n", in.id, in.model);
+        }
+        // NPC sync often carries no velocity: estimate it from the position change.
+        if (in.x != entry.x || in.y != entry.y || in.z != entry.z) {
+            unsigned int now = CTimer::GetTimeInMilliseconds();
+            unsigned int dtms = now - entry.lastMoveTime;
+            if (dtms < 10)
+                dtms = 40;
+            float inv = 1000.0f / (float)dtms;
+            entry.vx = (in.x - entry.x) * inv;
+            entry.vy = (in.y - entry.y) * inv;
+            entry.vz = (in.z - entry.z) * inv;
+            entry.lastMoveTime = now;
         }
         entry.x = in.x;
         entry.y = in.y;
@@ -506,18 +744,59 @@ extern "C" void PortSampGameApplyRemote(const PortSampRemotePlayer *players, int
         entry.qz = in.qz;
         entry.vehicle = in.vehicle;
         entry.seen = g_remoteFrame;
-        ApplyRemoteMatrix(entry.ped, entry.x, entry.y, entry.z, entry.qw, entry.qx, entry.qy,
-                          entry.qz);
-        entry.ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+
+        CVehicle *veh = NULL;
+        if (in.vehicle >= 0) {
+            for (int s = 0; s < kRemoteSlots; ++s) {
+                if (g_remoteVehicleSlots[s].vehicle && g_remoteVehicleSlots[s].id == in.vehicle) {
+                    veh = g_remoteVehicleSlots[s].vehicle;
+                    break;
+                }
+            }
+        }
+        if (veh) {
+            PutRemotePedInVehicle(entry.ped, veh, in.seat);
+            entry.seat = in.seat;
+        } else if (in.vehicle >= 0) {
+            // Vehicle is not created yet: wait for it, keep the ped hidden in place.
+            continue;
+        } else {
+            if (entry.ped->m_pMyVehicle || entry.ped->m_nPedFlags.bInVehicle) {
+                DetachRemotePedFromVehicle(entry.ped);
+                entry.seat = -1;
+            }
+            ApplyRemoteMatrix(entry.ped, entry.x, entry.y, entry.z, entry.qw, entry.qx, entry.qy,
+                              entry.qz);
+            if (in.vx * in.vx + in.vy * in.vy > 0.01f)
+                UpdateRemotePedMoveAnim(entry, in.vx, in.vy, in.vz);
+            else
+                UpdateRemotePedMoveAnim(entry, entry.vx, entry.vy, entry.vz);
+        }
+
+        // Scripted animation on foot only: in a vehicle the drive task must own
+        // the default task so the seat position stays right.
+        if (!veh && in.anim != entry.appliedAnim) {
+            entry.appliedAnim = in.anim;
+            if (in.anim != 0) {
+                ApplyRemotePedAnim(entry.ped, in.anim);
+            } else {
+                RestoreRemotePedDefaultTask(entry.ped);
+                entry.moveState = -1;
+            }
+        } else if (veh && entry.appliedAnim != 0) {
+            entry.appliedAnim = 0;
+        }
     }
     for (int s = 0; s < kRemoteSlots; ++s) {
         RemotePedSlot &entry = g_remotePedSlots[s];
         if (entry.ped && entry.seen != g_remoteFrame) {
-            CPopulation::RemovePed(entry.ped);
+            RemoveRemotePed(entry.ped);
             fprintf(stderr, "samp: remote ped removed id=%d\n", entry.id);
-            entry.ped = NULL;
             entry.id = -1;
             entry.model = 0;
+            entry.seat = -1;
+            entry.vehicle = -1;
+            entry.appliedAnim = 0;
         }
     }
 }

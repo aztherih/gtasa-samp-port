@@ -24,6 +24,11 @@ typedef struct PortSampRemotePlayer {
     int active;
     int vehicle;
     int seat;
+    unsigned int keys;
+    unsigned int anim;
+    float vx;
+    float vy;
+    float vz;
     float x;
     float y;
     float z;
@@ -50,6 +55,8 @@ typedef struct PortSampLocalSync {
     int armour;
     int weapon;
     int specialAction;
+    int keys;
+    unsigned int anim;
 } PortSampLocalSync;
 
 typedef struct PortSampRemoteVehicle {
